@@ -1,3 +1,13 @@
+METS Saha 2.2.2
+===============
+- Alt çubuğun başına "Menü" sekmesi (#/menu) eklendi; uygulama doğrudan ana
+  menüye açılır.
+- Ana menü başlığında ve Dosyalar başlığında sürüm rozeti (v2.2.2) görünür.
+- Ana menüde Parseller, Harita, İşler ve Dosyalar kartları canlı özetlerle
+  gösterilir; Güneş modu ve "Sürüm kontrol et" düğmesi eklendi.
+- core.js ve sw.js VERSION = "2.2.2".
+
+
 METS Saha 2.2.1 (2.2.0 tarayıcı testi düzeltmeleri)
 ====================================================
 1. Kişi bağı (app.js, core.js)

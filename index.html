@@ -21,6 +21,7 @@
 <body>
 <div id="alarm" role="alert" hidden></div>
 <main id="app">
+  <section id="v-menu" class="view" hidden></section>
   <section id="v-list" class="view" hidden></section>
   <section id="v-map" class="view" hidden>
     <div id="map" aria-label="Parsel haritası"></div>
@@ -33,6 +34,7 @@
   <section id="v-rec" class="view" hidden></section>
 </main>
 <nav id="tabs" aria-label="Ana menü">
+  <a href="#/menu" data-tab="menu"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>Menü</a>
   <a href="#/liste" data-tab="list"><svg viewBox="0 0 24 24"><path d="M4 6h3M4 12h3M4 18h3M10 6h10M10 12h10M10 18h10"/></svg>Parseller</a>
   <a href="#/harita" data-tab="map"><svg viewBox="0 0 24 24"><path d="M4 8l6-3 5 2 5-2v11l-6 3-5-2-5 2zM10 5v12M15 7v12"/></svg>Harita</a>
   <a href="#/isler" data-tab="work"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>İşler<i id="workDot" hidden></i></a>

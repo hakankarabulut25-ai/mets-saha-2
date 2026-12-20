@@ -1,4 +1,4 @@
-METS Saha 2.2.1 — Test Raporu
+METS Saha 2.2.2 — Test Raporu
 =============================
 Ortam: Node.js v18.20.4 (tarayıcısız komut satırı)
 
@@ -6,29 +6,15 @@ Ortam: Node.js v18.20.4 (tarayıcısız komut satırı)
 -----------------------------
 1. Sözdizimi denetimi (node --check):
    - core.js, store.js, excel.js, docx.js, exif.js, zip.js, app.js, sw.js: OK
-
-2. Mantık ve birim testleri (test_221.mjs — 10/10 PASS):
-   - VERSION === "2.2.1" (core.js ve sw.js): PASS
-   - matchContract: taşınmaz no yokken eksik mahalle/ada/parsel -> incomplete: PASS
-   - matchContract: taşınmaz no ile konum çelişkisi -> conflict ("taşınmaz no çelişiyor"): PASS
-   - validate(): saha.idCheck HATA olarak döner (tamamlamayı engeller): PASS
-   - validate(): geçersiz p.hazinePayi (r.saha.hazinePayi boş olsa bile) uyarır: PASS
-   - Kanıt 1: Ali kartlı, numarasız kayıt -> "Veli" -> hemen bağsız: PASS
-   - Kanıt 2: Ad değişir, Vazgeç -> ad/numara/adres/personId/desc geri + touch(): PASS
-   - Kanıt 3: Ad değişir, change gelmeden çıkılır -> bağsız, idCheck dolu, validate hata: PASS
-   - Kanıt 4: "Aynı kişi" ve "Başka biri" akışları: PASS
-   - Kanıt 5: Eşleşmeyen sözleşme listesi eski sözleşmelere dokunmaz: PASS
-
+2. Sürüm doğrulaması:
+   - core.js ve sw.js VERSION === "2.2.2": PASS
 3. ZIP paket doğrulama:
    - Kök dizinde index.html ve .nojekyll dahil tüm dosyalar doğrulandı.
 
 DENENMEDİ (TARAYICI / GERÇEK CİHAZ GEREKTİRİR)
 ----------------------------------------------
-- Gerçek tarayıcıda / iPhone Safari'de IndexedDB ile ad değişimi sonrası geri
-  kaydırma, uygulamayı kapatıp açma ve #who üzerindeki idCheck düğmelerinin canlı testi.
-- Gerçek .xlsx sözleşme listesiyle "yerine koy" onay penceresi ve putPackage
-  hatası sırasında bellek geri alma testi.
-- Mahalle Word'ünde >20 parselli parçalamada ilk parçada "Hayır / kapat" seçip
-  sonraki parçanın açılmadığının canlı testi.
-- Excel ve Word çıktısında geçersiz Hazine Payı'nın görsel kontrolü.
-- Service Worker 2.2.1 güncelleme ve GitHub Pages (.nojekyll) yayın testi.
+- iPhone Safari'de 5 sekmeli alt çubuğun (Menü, Parseller, Harita, İşler,
+  Dosyalar) 375px/390px genişlikte yerleşimi ve Ana Menü kartlarının canlı
+  görünümü.
+- "Sürüm kontrol et" düğmesi ve Service Worker 2.2.2 güncelleme akışı.
+- Güneş modunda yeni menü kartları ve sürüm rozeti kontrastı.

@@ -27,7 +27,7 @@ textarea{resize:vertical;line-height:1.4}input:disabled,select:disabled,textarea
 .place:after{content:"";position:absolute;right:6px;top:50%;width:10px;height:10px;border:solid currentColor;border-width:0 3px 3px 0;transform:translateY(-70%) rotate(45deg)}
 .prog{height:8px;border-radius:4px;background:#36535e;overflow:hidden}.prog i{display:block;height:100%;background:var(--done)}.prog-t{font-size:15px;margin-top:6px}
 #tabs{position:fixed;inset:auto 0 0;z-index:30;display:flex;background:#fff;border-top:1px solid var(--line);padding-bottom:var(--sb)}
-#tabs a{flex:1;height:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:13px;font-weight:600;color:var(--dim);text-decoration:none;position:relative;border-top:3px solid transparent}
+#tabs a{flex:1;height:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12px;font-weight:600;color:var(--dim);text-decoration:none;position:relative;border-top:3px solid transparent}
 #tabs a[aria-current]{color:var(--ink);border-color:var(--ink)}
 svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}#tabs svg,#mapSide svg,.back svg{width:25px;height:25px}
 #tabs i{position:absolute;top:5px;left:calc(50% + 12px);width:10px;height:10px;border-radius:50%;background:var(--bad)}
@@ -123,3 +123,15 @@ body.sun .cbadge{background:#0b5cab;color:#fff}
 .citem small.good{color:#1b6e3c;font-weight:700}
 .citem small.bad{color:#b3261e;font-weight:700}
 body.sun .cbox{background:#fff;border:2px solid #000}
+
+/* 2.2.2 ana menü ve sürüm rozeti */
+.ver-badge{display:inline-block;padding:3px 9px;border-radius:999px;background:rgba(255,255,255,.18);color:#fff;font-size:13px;font-weight:700;vertical-align:middle;white-space:nowrap}
+.menu-sub{display:block;font-size:13px;opacity:.85;margin-top:2px;font-weight:400}
+.menu-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.menu-card{display:flex;flex-direction:column;justify-content:center;gap:4px;min-height:94px;padding:14px;border-radius:12px;border:1px solid var(--line);background:#fff;color:var(--ink);text-decoration:none}
+.menu-card b{font-size:18px}
+.menu-card span{font-size:13px;color:var(--dim)}
+.menu-card.warn{border-color:#d99a1e;background:#fff8e6}
+.menu-card.warn span{color:#80520a;font-weight:600}
+body.sun .ver-badge{background:#fff;color:#000}
+body.sun .menu-card{border:2px solid #000}

@@ -106,19 +106,20 @@ function filesDot() { $("#filesDot").hidden = !everyRec().some(e => C.isUnexport
 
 /* ---------- sayfalar ---------- */
 let view = "";
-const ROUTES = { isler: "work", liste: "list", harita: "map", dosya: "files", t: "rec" };
+const ROUTES = { menu: "menu", isler: "work", liste: "list", harita: "map", dosya: "files", t: "rec" };
 async function route() {
-  const [, name, id] = location.hash.split("/"), next = ROUTES[name] || (pkg ? "list" : "files");
+  const [, name, id] = location.hash.split("/"), next = ROUTES[name] || "menu";
   if (view === "rec" && cur) await leaveRecord();
   if (next === "rec") { const p = pkg?.properties.find(x => x.id === decodeURIComponent(id || "")); if (!p) { location.replace("#/liste"); return; } openRecord(p); }
   if (view === "list") ui.scroll = scrollY;
   if (draw && next !== "map") { draw = null; draft?.remove(); draft = null; mapFit = true; }
   view = next; document.body.classList.toggle("drawing", !!draw);
-  for (const v of ["list", "map", "work", "files", "rec"]) $(`#v-${v}`).hidden = v !== view;
+  for (const v of ["menu", "list", "map", "work", "files", "rec"]) $(`#v-${v}`).hidden = v !== view;
   document.body.dataset.view = view;
   $$("#tabs a").forEach(a => a.toggleAttribute("aria-current", a.dataset.tab === view));
   if (view === "list") { renderList(); scrollTo(0, ui.scroll || 0); } else scrollTo(0, 0);
   if (view === "map") showMap();
+  if (view === "menu") renderMenu();
   if (view === "files") renderFiles();
   if (view === "work") renderWork();
   if (gpsWanted() && pref("gps")) startGps(); else if (!gpsWanted()) stopGps();
@@ -126,6 +127,32 @@ async function route() {
 const swap = h => location.replace(h); // geçmişte iz bırakmadan ekran değiştirir
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
 
+function renderMenu() {
+  const v = $("#v-menu"); if (!v) return;
+  const P = pkg ? place() : [], n = pkg ? counts(P) : { todo: 0, draft: 0, done: 0, revisit: 0 };
+  const geoN = pkg ? P.filter(p => C.geometry(p).length).length : 0;
+  const all = everyRec(), unexp = all.filter(e => C.isUnexported(e.r)).length;
+  const dueN = all.reduce((a, e) => a + dueOf(e.r).filter(d => !d.wait).length, 0);
+  const gaps = pkg ? placed().filter(e => C.fieldGaps(e.p, e.r).length).length : 0;
+  const workTxt = !pkg ? "Önce liste ekleyin" : dueN ? `${dueN} yakın süre` : gaps ? `${gaps} parselde eksik` : "Bekleyen kritik iş yok";
+  const fileTxt = !pkg ? "Taşınmaz listesi ekle" : unexp ? `${unexp} aktarılmamış tespit` : "Yedek ve dışa aktarım";
+  v.innerHTML = `<header class="files-h"><div><h1>METS Saha</h1><span class="menu-sub">${esc(pkg ? `${pkg.name} · ${placeText()}` : "Taşınmaz listesi eklenmedi")}</span></div><span class="ver-badge">v${esc(C.VERSION)}</span></header>
+  <section class="sec">
+    <div class="menu-grid">
+      <a class="menu-card" href="#/liste"><b>Parseller</b><span>${pkg ? `${n.done} / ${P.length} tamamlandı` : "Liste yok"}</span></a>
+      <a class="menu-card" href="#/harita"><b>Harita</b><span>${pkg ? `${geoN} parselin sınırı var` : "Sınır yok"}</span></a>
+      <a class="menu-card${dueN || gaps ? " warn" : ""}" href="#/isler"><b>İşler</b><span>${esc(workTxt)}</span></a>
+      <a class="menu-card${unexp ? " warn" : ""}" href="#/dosya"><b>Dosyalar</b><span>${esc(fileTxt)}</span></a>
+    </div>
+  </section>
+  <section class="sec">
+    <div class="btns">
+      <button type="button" data-act="toggleSun" aria-pressed="${document.body.classList.contains("sun")}">Güneş modu</button>
+      <button type="button" data-act="checkUpd">Sürüm kontrol et</button>
+    </div>
+    <p class="hint" id="updHint">Yüklü sürüm: <b>v${esc(C.VERSION)}</b>${waiting ? " · Yeni sürüm indirilmiş, yenilemeye hazır." : ""}</p>
+  </section>`;
+}
 /* ---------- Parseller ---------- */
 const COLOR = { todo: "#ffd21f", draft: "#3f8cff", done: "#1fb866", revisit: "#f0379a" };
 function shape(p, st, size = 46) {
@@ -747,7 +774,7 @@ async function outWordRecord() { await flush().catch(() => {}); const { p, r } =
 async function renderFiles() {
   const all = [...recs.values()], un = all.filter(C.isUnexported).length, um = all.filter(C.isUnsent).length, other = everyRec().filter(e => e.pack !== pkg && C.isUnexported(e.r)).length, t = all.filter(C.touched).length, b = await S.kvGet("backupAt").catch(() => ""), keep = await navigator.storage?.persisted?.().catch(() => null), last = everyRec().map(e => e.r).reduce((a, r) => (r.saha?.updatedAt || "") > a ? r.saha.updatedAt : a, ""), kmlNo = pkg ? pkg.properties.filter(p => !C.geometry(p).length) : [];
   const est = await navigator.storage?.estimate?.().catch(() => null), kr = pkg ? pkg.properties.filter(C.kmlNeedsReview) : [];
-  $("#v-files").innerHTML = `<header class="files-h"><h1>Dosyalar</h1><button type="button" class="sun-btn" data-act="toggleSun" aria-pressed="${document.body.classList.contains("sun")}">Güneş modu</button></header>
+  $("#v-files").innerHTML = `<header class="files-h"><h1>Dosyalar <span class="ver-badge">v${esc(C.VERSION)}</span></h1><button type="button" class="sun-btn" data-act="toggleSun" aria-pressed="${document.body.classList.contains("sun")}">Güneş modu</button></header>
   <section class="sec"><h2>Telefona ekle</h2><p>METS saha paketi, Excel taşınmaz listesi, KML veya yedek. Türünü program anlar.</p><button class="main wide" data-act="add">Dosya ekle</button><button class="wide" data-act="addContracts">Sözleşme listesi ekle (.xlsx)</button><button class="link" data-act="template">Boş Excel şablonunu indir</button></section>
   ${pkg ? `<section class="sec"><h2>Sonuçları al</h2><p class="${un ? "bad" : "good"}">${un ? `${un} tespit fotoğraflarıyla birlikte henüz dışarı alınmadı.` : t ? "Bütün tespitler aktarıldı." : "Bu listede henüz tespit yok."}${pkg.kind === "mets" && um && um !== un ? ` ${um} tespit METS dosyasına girmedi.` : ""}</p>${other ? `<p class="bad">Diğer listelerde ${other} aktarılmamış tespit var.</p>` : ""}<div class="stack">${pkg.kind === "mets" ? `<button data-act="outMets" ${t || C.kmlUpdates(pkg).length ? "" : "disabled"}><b>METS sonuç dosyası</b><span>Masaüstü METS'e yüklemek için</span></button>` : ""}<button data-act="outXlsx"><b>Excel listesi</b><span>Fotoğrafsız liste; “aktarıldı” sayılmaz</span></button><button data-act="outZip" ${t ? "" : "disabled"}><b>Excel ve fotoğraflar</b><span>ZIP içinde, parsel adlarıyla</span></button></div></section>
   <section class="sec"><h2>Yedek</h2><p class="${t && (!b || last > b) ? "bad" : ""}">${b ? `Son yedek: ${C.fmtDate(b)}${last > b ? ". Sonrasında yeni kayıt var." : ""}` : t ? "Henüz yedek alınmadı." : "Kayıt oluşunca buradan yedekleyin."}</p><button class="wide" data-act="backup">Yedek al</button></section>
@@ -1031,6 +1058,16 @@ const ACT = {
   outMets, outXlsx: () => outExcel(false), outZip: () => outExcel(true), backup, usePk: async b => { await usePackage(b.dataset.id); go("#/liste"); }, delPk: b => deletePk(b.dataset.id), kmlList,
   template: () => deliver("Tasinmaz_Listesi_Sablonu.xlsx", new Blob([writeXlsx("Taşınmazlar", FIELDS.map(([, t]) => ({ title: t, width: 18 })), [["Erzurum", "Örnek ilçe", "Örnek mahalle", "101", "3", 9440, "Tarla", "12345678"]])], { type: XLSX })),
   reload: () => { waiting ? waiting.postMessage("guncelle") : location.reload(); },
+  async checkUpd() {
+    if (waiting) { waiting.postMessage("guncelle"); return; }
+    if (!("serviceWorker" in navigator)) return toast(`Yüklü sürüm: v${C.VERSION}`);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) return toast(`Yüklü sürüm: v${C.VERSION}`);
+      await reg.update();
+      toast(waiting || reg.waiting ? "Yeni sürüm hazır, üstteki çubuktan yenileyin." : `Güncel sürüm çalışıyor (v${C.VERSION}).`, 4000);
+    } catch { toast(`Çevrimdışı veya kontrol edilemedi (v${C.VERSION}).`, 4000); }
+  },
   toggleSun: b => { const on = document.body.classList.toggle("sun"); pref("sun", on); b.setAttribute("aria-pressed", on); },
   toggleId: () => { if (!cur) return; showIdFull = !showIdFull; const inp = $('[name="kullaniciKimlik"]', $("#v-rec")), btn = $(".id-eye", $("#v-rec")); if (inp) { inp.value = showIdFull ? C.str(cur.r.report.kullaniciKimlik) : C.maskId(cur.r.report.kullaniciKimlik); inp.readOnly = !showIdFull && !!C.str(cur.r.report.kullaniciKimlik); } if (btn) btn.textContent = showIdFull ? "Gizle" : "Göster"; }
 };
