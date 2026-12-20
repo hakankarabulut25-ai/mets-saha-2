@@ -1,3 +1,37 @@
+METS Saha 2.4.1 (2.4.0 denetim düzeltmeleri)
+============================================
+1. ZIP açma hatası ve Unicode normalleştirme (zip.js, app.js addBatch)
+   - openZip dönüşüne names: () => [...map.keys()] eklendi; addBatch içinde
+     z.bytes(k) yerine z.get(k) kullanılıyor.
+   - macOS ayrışık Unicode (NFD) yollar normalize("NFC") ile normalize edilir.
+
+2. Tespitli parsel korunması (core.js mergeNeighborhoods, app.js addBatch)
+   - mergePackage().dropped içinden tespiti (C.touched), telefonda eklenmiş
+     KML'si veya sözleşmesi olan kayıtlar listede korunur (açık olmayan
+     listelerin kayıtları dahil). Özette korunan/çıkan sayısı yazılır.
+
+3. Ayrı Excel listelerini ilçe listesine atomik taşıma (store.js, app.js)
+   - zeminId/tasinmazNo çakışması varsa (METS paketleri hariç) sorulur:
+     "Var olan listeleri ilçe listesine taşı" / "Ayrı kalsın" / "Vazgeç".
+   - Taşıma (paket yazma, [pkgId, propertyId] kayıt taşıma ve eski paket
+     silme) store.js applyBatch() içinde TEK IndexedDB işleminde yapılır.
+
+4. Masaüstü sınırı koruması (app.js addBatch)
+   - geometry dolu, kml.status "matched" ve mobileAddedAt yoksa sınır ezilmez.
+
+5. KML meta alanları ve adla eşleştirme (core.js)
+   - applyKmlFast: matchMethod ("mobile-..."), sourceFile, source,
+     candidateCount, invalidCount, areaDifferencePercent, takbisno geri kondu.
+   - matchKmlFast: mahallesiz KML'de ada+parsel ile tek aday varsa "review"
+     uyarısıyla eşleşir; ada/parselde baştaki sıfırlar ("06" = "6") yok sayılır.
+
+6. Yazma hatası (app.js addBatch)
+   - S.applyBatch try/catch içinde çalışır; hata olursa alarm gösterilir ve
+     bellek ile ekran değişmez.
+
+7. Sürüm: core.js ve sw.js VERSION = "2.4.1".
+
+
 METS Saha 2.4.0 (Toplu yükleme, hızlı KML indeksi, çok parçalı poligon)
 =======================================================================
 1. Toplu yükle (app.js addBatch, index.html #batchFile)

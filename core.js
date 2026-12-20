@@ -1,7 +1,7 @@
 // METS Saha 2 — çekirdek: biçimler, alan/mesafe hesabı, KML, doğrulama, METS dosya biçimi.
 // Bu dosya ekrana dokunmaz; bütün hesaplar burada durur.
 
-export const VERSION = "2.4.0";
+export const VERSION = "2.4.1";
 export const MAX_PHOTOS = 12;
 export const RESULTS = ["Boş-kullanılmıyor", "İşgalli", "Kısmen işgalli", "Kamu kullanımında", "Sınır ihtilafı", "Yerinde tespit edilemedi"];
 export const OCCUPIED = ["İşgalli", "Kısmen işgalli"];
@@ -688,19 +688,21 @@ export function mergeKmlRows(rows) {
   return out;
 }
 /** KML eşleştirme ve yakınlık denetimi için O(1) Map indeksi kurar. */
+const normNo = v => str(v).replace(/^0+(?=\d)/, "");
 export function createKmlIndex(props) {
-  const byNo = new Map(), bySpot = new Map(), byNoIlce = new Map(), byIlce = new Map();
+  const byNo = new Map(), bySpot = new Map(), byNoIlce = new Map(), byAdaParsel = new Map(), byIlce = new Map();
   const push = (m, k, v) => { if (!k) return; let a = m.get(k); if (!a) { a = []; m.set(k, a); } a.push(v); };
   for (const p of props) {
     for (const id of [p.zeminId, p.tasinmazNo]) { const k = str(id); if (k) push(byNo, k, p); }
-    const i = placeName(p.ilce), m = placeName(p.mahalle), a = str(p.ada), pr = str(p.parsel);
+    const i = placeName(p.ilce), m = placeName(p.mahalle), a = normNo(p.ada), pr = normNo(p.parsel);
     if (m && pr) {
       push(bySpot, `${i}|${m}|${a}|${pr}`, p);
       push(byNoIlce, `${m}|${a}|${pr}`, p);
     }
+    if (a && pr) push(byAdaParsel, `${a}|${pr}`, p);
     if (geometry(p).length) push(byIlce, i, { p, box: ringBbox(geometry(p)), c: centroid(geometry(p)) });
   }
-  return { byNo, bySpot, byNoIlce, byIlce };
+  return { byNo, bySpot, byNoIlce, byAdaParsel, byIlce };
 }
 export function matchKmlFast(row, idx) {
   const tb = str(row.takbisno);
@@ -708,9 +710,9 @@ export function matchKmlFast(row, idx) {
     const x = idx.byNo.get(tb);
     if (x?.length) return { items: x, sure: true, method: "takbisno" };
   }
-  const pr = str(row.parsel);
+  const pr = normNo(row.parsel);
   if (!pr) return { items: [], sure: false, method: "" };
-  const i = placeName(row.ilce), m = placeName(row.mahalle), a = str(row.ada);
+  const i = placeName(row.ilce), m = placeName(row.mahalle), a = normNo(row.ada);
   if (i && m) {
     const x = idx.bySpot.get(`${i}|${m}|${a}|${pr}`);
     if (x?.length) return { items: x, sure: !!a, method: "ilce-mahalle-ada-parsel" };
@@ -718,6 +720,11 @@ export function matchKmlFast(row, idx) {
   if (m) {
     const x = idx.byNoIlce.get(`${m}|${a}|${pr}`);
     if (x?.length === 1) return { items: x, sure: false, method: "mahalle-ada-parsel" };
+  }
+  // Mahallesiz KML'de ada+parsel ile ara; tek aday varsa kontrol uyarısıyla ekle
+  if (!m && a) {
+    const x = idx.byAdaParsel.get(`${a}|${pr}`);
+    if (x?.length === 1) return { items: x, sure: false, method: "ada-parsel" };
   }
   return { items: [], sure: false, method: "" };
 }
@@ -734,21 +741,35 @@ export function applyKmlFast(row, p, sure, method, idx) {
   if (holeCoords.length) why.push(`${holeCoords.length} iç boşluk alandan düşüldü`);
   if (!str(p.cinsi) && str(row.cinsi)) p.cinsi = str(row.cinsi);
   const c = centroid(row.geometry);
-  if (idx?.byIlce) {
+  if (c[0] < 25 || c[0] > 46 || c[1] < 35 || c[1] > 43) why.push("konum Türkiye dışında");
+  else if (idx?.byIlce) {
     const peers = idx.byIlce.get(placeName(p.ilce)) || [];
     if (peers.length > 1) {
-      const far = peers.every(x => x.p === p || distance(c, x.c) > 5000);
-      if (far) why.push("ilçedeki diğer parsellerden >5 km uzakta");
+      const far = peers.every(x => x.p === p || distance(c, x.c) > 80000);
+      if (far) why.push("aynı ilçedeki diğer parsellere çok uzak");
     }
   }
   p.geometry = row.geometry;
   if (holeCoords.length) p.holes = holeCoords; else delete p.holes;
   if (extraParts.length) p.extraParts = extraParts; else delete p.extraParts;
-  p.kml = { status: why.length ? "review" : "matched", message: why.join(", "), method, fileName: row.fileName || "", parts: totalParts, mobileAddedAt: new Date().toISOString() };
+  p.kml = {
+    ...(p.kml || {}),
+    status: why.length ? "review" : "matched",
+    message: why.length ? `Kontrol edin: ${why.join(" · ")}` : "KML eşleşti",
+    candidateCount: 1,
+    invalidCount: 0,
+    matchMethod: `mobile-${method}`,
+    sourceFile: row.fileName || "",
+    source: "TKGM/MEGSİS manuel KML",
+    mobileAddedAt: new Date().toISOString(),
+    areaDifferencePercent: diff == null ? null : Number(diff.toFixed(2)),
+    takbisno: row.takbisno || "",
+    parts: totalParts
+  };
   return why;
 }
-/** Toplu yüklemede yalnızca dosyada bulunan mahalleleri günceller; diğer mahalleler ve tüm tespitler korunur. */
-export function mergeNeighborhoods(oldPkg, nextProps) {
+/** Toplu yüklemede yalnızca dosyada bulunan mahalleleri günceller; düşen ama tespiti/KML'i/sözleşmesi olanları korur. */
+export function mergeNeighborhoods(oldPkg, nextProps, recMap = null) {
   const mahs = new Set(nextProps.map(p => `${placeName(p.ilce)}|${placeName(p.mahalle)}`));
   const inScope = [], keptOther = [];
   for (const o of (oldPkg?.properties || [])) {
@@ -756,12 +777,24 @@ export function mergeNeighborhoods(oldPkg, nextProps) {
     else keptOther.push(o);
   }
   const mergedScope = mergePackage({ ...(oldPkg || {}), properties: inScope }, { ...(oldPkg || {}), properties: nextProps });
+  const keepDropped = [], goneDropped = [];
+  for (const o of (mergedScope.dropped || [])) {
+    const rec = recMap?.get(o.id);
+    if (touched(rec) || o.kml?.mobileAddedAt || o.contracts?.length) keepDropped.push(o);
+    else goneDropped.push(o);
+  }
   const seenIds = new Set(keptOther.map(p => p.id));
-  const outScope = mergedScope.properties.map(p => {
+  const outScope = [...mergedScope.properties, ...keepDropped].map(p => {
     const q = { ...p };
     if (seenIds.has(q.id)) { let k = 2; while (seenIds.has(`${q.id}_${k}`)) k++; q.id = `${q.id}_${k}`; }
     seenIds.add(q.id);
     return q;
   });
-  return { ...oldPkg, properties: [...keptOther, ...outScope], loadedAt: new Date().toISOString() };
+  return {
+    ...oldPkg,
+    properties: [...keptOther, ...outScope],
+    loadedAt: new Date().toISOString(),
+    keptCount: keepDropped.length,
+    goneCount: goneDropped.length
+  };
 }

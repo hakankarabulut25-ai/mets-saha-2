@@ -1,35 +1,26 @@
-METS Saha 2.4.0 — Test Raporu
+METS Saha 2.4.1 — Test Raporu
 =============================
-Ortam: Node.js v18.20.4 (tarayıcısız komut satırı, yalnızca kurgusal veri)
+Ortam: Node.js v18.20.4 (tarayıcısız komut satırı; DOMParser ve IndexedDB yok)
 
 ÇALIŞTIRILAN TEST ÇIKTISI
 -------------------------
 === node --check ===
-OK syntax: core.js
-OK syntax: store.js
-OK syntax: excel.js
-OK syntax: docx.js
-OK syntax: exif.js
-OK syntax: zip.js
-OK syntax: app.js
-OK syntax: sw.js
+core.js, store.js, excel.js, docx.js, exif.js, zip.js, app.js, sw.js: OK
 
-=== test_240.mjs ===
-PASS: VERSION === 2.4.0 in core.js and sw.js
-   -> 30.000 parsel, 15.000 poligon eşleşme: 15000, süre: 0.598 sn
-PASS: a) 3 ilçe, 150 mahalle, 30.000 parsel, 15.000 poligon (< 60 sn)
-PASS: b) Aynı ZIP/liste iki kez yüklenince parsel sayısı artmıyor, tespit ve ID korunuyor
-PASS: c) Tek mahallelik yükleme diğer mahalleleri silmiyor
-PASS: d) 7 parçalı parsel (ayrı konumlarda): 7 parça da saklanıyor ve asıl sınır en büyük parça
-PASS: d-ek) Üst üste binen 2 poligon (aynı takbisno): yuzolcumu'na en yakın olan seçiliyor
-PASS: e) İlçesiz eski liste yenileniyor: kayıt kimliği ve tespit aynı parselde kalıyor
+=== test_241.mjs ===
+PASS: VERSION === 2.4.1 in core.js and sw.js
+PASS: a) Gerçek alt klasörlü ZIP: openZip().names() + .get() + NFD->NFC ilçe tespiti + xlsx okuma
+PASS: b) Tespitli parseli içermeyen yeni Excel: parsel ve tespit listede kalıyor
+PASS: c) Önce tek Excel + tespit + fotoğraf, sonra ilçe listesi ve taşıma planı
+PASS: d) Masaüstü sınırı olan METS paketi korunuyor (mobileAddedAt yok, status matched)
+PASS: e) Mahallesiz KML '100 ada 6 parsel' (baştaki sıfır '06' = '6') kontrol uyarısıyla eşleşiyor ve METS alanlarını yazıyor
 
-ALL 7 2.4.0 TESTS PASSED!
+ALL 6 2.4.1 TESTS PASSED!
 
 DENENMEDİ (TARAYICI / GERÇEK CİHAZ GEREKTİRİR)
 ----------------------------------------------
-- Gerçek tarayıcıda / iPhone Safari'de alt klasörlü ZIP ile "Toplu yükle"
-  penceresi, ilerleme göstergesi, İptal düğmesi ve IndexedDB yazımı.
-- Leaflet haritasında 7 parçalı (extraParts) parselin canlı çizimi ve seçimi.
-- Gerçek tarayıcıda checkUpd() (reg.installing) ve idCheck "Aynı kişi" DOM testi.
-- Service Worker 2.4.0 güncellemesi ve GitHub Pages (.nojekyll) yayın testi.
+- Node.js'de DOMParser bulunmadığı için addBatch() içinde readXlsx() / readKml()
+  tarayıcı uçtan uca akışı ve gerçek DOM penceresi.
+- Gerçek IndexedDB üzerinde applyBatch() atomik işlem + hata geri alma testi.
+- iPhone Safari'de alt klasörlü gerçek ZIP yükleme, taşıma ve Service Worker
+  2.4.1 güncelleme testi.

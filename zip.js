@@ -14,7 +14,7 @@ export async function openZip(file) {
     p += 46 + ln + lx + lc;
   }
   if (map.size % 65536 !== count) throw Error("Dosya bozuk veya eksik inmiş.");
-  return { has: k => map.has(k), async get(k) {
+  return { names: () => [...map.keys()], has: k => map.has(k), async get(k) {
     const x = map.get(k); if (!x) return null;
     const h = await view(file, x.at, x.at + 30); if (h.getUint32(0, true) !== 0x04034b50) throw Error("Dosya bozuk.");
     const a = x.at + 30 + h.getUint16(26, true) + h.getUint16(28, true), u = new Uint8Array(await file.slice(a, a + x.size).arrayBuffer());

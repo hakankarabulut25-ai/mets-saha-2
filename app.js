@@ -893,14 +893,16 @@ async function addBatch(files) {
         const z = await openZip(f);
         if (z.has("yedek.json")) { await restoreZip(z); return; }
         for (const k of z.names()) {
-          if (k.startsWith("__MACOSX/") || k.split("/").pop().startsWith(".")) continue;
-          const kl = k.toLowerCase();
+          const kn = k.normalize("NFC");
+          if (kn.startsWith("__MACOSX/") || kn.split("/").pop().startsWith(".")) continue;
+          const kl = kn.toLowerCase();
           if (kl.endsWith(".xlsx") || kl.endsWith(".xls") || kl.endsWith(".kml") || kl.endsWith(".kmz")) {
-            entries.push({ path: k, name: k.split("/").pop(), bytes: () => z.bytes(k) });
+            entries.push({ path: kn, name: kn.split("/").pop(), bytes: () => z.get(k) });
           }
         }
       } else if (nm.endsWith(".xlsx") || nm.endsWith(".xls") || nm.endsWith(".kml") || nm.endsWith(".kmz")) {
-        entries.push({ path: f.name, name: f.name, bytes: async () => new Uint8Array(await f.arrayBuffer()) });
+        const fn = f.name.normalize("NFC");
+        entries.push({ path: fn, name: fn, bytes: async () => new Uint8Array(await f.arrayBuffer()) });
       }
     } catch (e) { bad.push(`${f.name}: ${e.message || "okunamadı"}`); }
   }
@@ -923,17 +925,17 @@ async function addBatch(files) {
   dlg.showModal();
   $("#bCancel", dlg).onclick = () => { cancelled = true; };
 
-  const stagedByDist = new Map(); // district -> { props: [], mahs: Set }
+  const stagedByDist = new Map();
   const kmlRowsAll = [], kmlFilesCount = kmlFiles.length, xlMahs = new Set();
   let doneN = 0;
   const tick = () => { $("#bp", dlg).textContent = `${++doneN} / ${entries.length}`; };
 
-  // Önce bütün Excel'ler
   for (const x of xlFiles) {
     if (cancelled) break;
     try {
       const dist = C.detectDistrict(x.path) || fallbackIlce;
       const bytes = await x.bytes();
+      if (!bytes) throw Error("ZIP parçası okunamadı");
       const { rows } = readXlsx(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
       const g = guessColumns(rows);
       const res = rowsToProperties(rows, g.row, g.map, { il: "Erzurum", ilce: dist });
@@ -945,13 +947,13 @@ async function addBatch(files) {
     if (doneN % 10 === 0) await new Promise(r => setTimeout(r, 0));
   }
 
-  // Sonra bütün KML'ler
   const kmlMahs = new Set();
   for (const x of kmlFiles) {
     if (cancelled) break;
     try {
       const dist = C.detectDistrict(x.path) || fallbackIlce;
       const bytes = await x.bytes();
+      if (!bytes) throw Error("ZIP parçası okunamadı");
       if (x.name.toLowerCase().endsWith(".kmz")) {
         const z = unzipSync(bytes, { filter: y => /\.kml$/i.test(y.name) });
         for (const k in z) { const rr = C.readKml(strFromU8(z[k]), x.name); for (const r of rr) { if (!r.ilce) r.ilce = dist; kmlMahs.add(`${C.placeName(r.ilce)}|${C.placeName(r.mahalle)}`); kmlRowsAll.push(r); } }
@@ -966,27 +968,91 @@ async function addBatch(files) {
   dlg.oncancel = null; if (dlg.open) dlg.close();
   if (cancelled) return toast("Toplu yükleme iptal edildi.");
 
-  // Paketleri bellekte hazırla (henüz yazma!)
+  // Mevcut ayrı Excel listeleriyle zeminId/tasinmazNo çakışması kontrolü (METS paketleri taşınmaz!)
+  const newNoToDist = new Map();
+  for (const [dist, bucket] of stagedByDist) {
+    for (const p of bucket.props) {
+      for (const n of [p.zeminId, p.tasinmazNo]) { const k = C.str(n); if (k) newNoToDist.set(k, dist); }
+    }
+  }
+  const overlapPks = [];
+  for (const pk of packs) {
+    if (pk.kind !== "excel") continue; // METS paketleri taşınmaz
+    const isTarget = [...stagedByDist.keys()].some(d => C.placeName(pk.name) === C.placeName(d));
+    if (isTarget) continue;
+    const hit = pk.properties.some(p => [p.zeminId, p.tasinmazNo].some(n => { const k = C.str(n); return k && newNoToDist.has(k); }));
+    if (hit) overlapPks.push(pk);
+  }
+  let moveChoice = "keep";
+  if (overlapPks.length) {
+    const v = await ask({
+      title: "Aynı parseller başka listede var",
+      text: `${overlapPks.map(x => `“${x.name}”`).join(", ")} listelerinde bu ZIP ile çakışan parseller bulundu. Ne yapılsın?`,
+      buttons: [["move", "Var olan listeleri ilçe listesine taşı", "main"], ["keep", "Ayrı kalsın"], ["", "Vazgeç"]]
+    });
+    if (!v) return;
+    moveChoice = v;
+  }
+
+  // Paketleri bellekte hazırla (henüz IndexedDB'ye yazma)
   const nextPacks = new Map(packs.map(p => [p.id, structuredClone(p)]));
+  const moveOps = [], delPkgIds = [];
   const touchedDist = [];
+  let keptTotal = 0, goneTotal = 0;
+
   for (const [dist, bucket] of stagedByDist) {
     let old = [...nextPacks.values()].find(p => p.kind === "excel" && C.placeName(p.name) === C.placeName(dist));
     if (!old) old = { id: `DIST-${C.placeName(dist) || uuid()}`, kind: "excel", name: dist, info: {}, createdAt: nowIso(), loadedAt: nowIso(), properties: [] };
-    const merged = C.mergeNeighborhoods(old, bucket.props);
+    const merged = C.mergeNeighborhoods(old, bucket.props, recsBy.get(old.id));
+    keptTotal += merged.keptCount || 0;
+    goneTotal += merged.goneCount || 0;
+    delete merged.keptCount; delete merged.goneCount;
     nextPacks.set(merged.id, merged);
     touchedDist.push({ dist, id: merged.id, mahCount: bucket.mahs.size, parcelCount: bucket.props.length });
   }
 
-  // KML'leri bütün listelerle tek Map indeksi üzerinden eşleştir
+  // Seçildiyse ayrı Excel listelerindeki eşleşen parsel/kayıtları ilçe listesine taşıma planı
+  if (moveChoice === "move") {
+    for (const srcPk of overlapPks) {
+      const srcRecs = recsBy.get(srcPk.id) || new Map();
+      const targetIds = new Map();
+      for (const td of touchedDist) {
+        const dstPk = nextPacks.get(td.id);
+        for (const dp of dstPk.properties) {
+          for (const n of [dp.zeminId, dp.tasinmazNo]) { const k = C.str(n); if (k) targetIds.set(k, { pk: dstPk, p: dp }); }
+        }
+      }
+      let allMoved = true;
+      for (const sp of srcPk.properties) {
+        const hit = [sp.zeminId, sp.tasinmazNo].map(n => targetIds.get(C.str(n))).find(Boolean);
+        if (!hit) { allMoved = false; continue; }
+        // KML ve sözleşmeleri taşı
+        if (sp.kml?.mobileAddedAt && C.geometry(sp).length && !C.geometry(hit.p).length) {
+          hit.p.geometry = sp.geometry; hit.p.kml = sp.kml;
+          if (C.parcelHoles(sp).length) hit.p.holes = C.parcelHoles(sp);
+          if (C.parcelParts(sp).length) hit.p.extraParts = C.parcelParts(sp);
+        }
+        if (sp.contracts?.length) hit.p.contracts = C.mergeContracts(hit.p.contracts || [], sp.contracts, "add");
+        if (!C.str(hit.p.cinsi) && C.str(sp.cinsi)) hit.p.cinsi = sp.cinsi;
+        if (!C.str(hit.p.hazinePayi) && C.str(sp.hazinePayi)) hit.p.hazinePayi = sp.hazinePayi;
+        const r = srcRecs.get(sp.id);
+        if (r) moveOps.push({ fromPkgId: srcPk.id, toPkgId: hit.pk.id, fromPropId: sp.id, toPropId: hit.p.id, record: r });
+      }
+      if (allMoved) { delPkgIds.push(srcPk.id); nextPacks.delete(srcPk.id); }
+    }
+  }
+
+  // KML'leri bütün listelerle tek Map indeksi üzerinden eşleştir; masaüstü sınırını ezme
   const allProps = [...nextPacks.values()].flatMap(p => p.properties);
   const idx = C.createKmlIndex(allProps);
   const mergedKml = C.mergeKmlRows(kmlRowsAll);
-  const unmatched = []; let kmlMatched = 0;
+  const unmatched = []; let kmlMatched = 0, deskKept = 0;
   const touchedPkgIds = new Set(touchedDist.map(x => x.id));
   for (const row of mergedKml) {
     const m = C.matchKmlFast(row, idx);
     if (!m.items.length) { unmatched.push(`${row.mahalle || "—"} · ${row.ada ? `${row.ada}/` : ""}${row.parsel || "—"} · Zemin ${row.takbisno || "—"}`); continue; }
     for (const p of m.items) {
+      if (C.geometry(p).length && p.kml?.status === "matched" && !p.kml.mobileAddedAt) { deskKept++; continue; }
       C.applyKmlFast(row, p, m.sure, m.method, idx);
       kmlMatched++;
       const owner = [...nextPacks.values()].find(pk => pk.properties.includes(p));
@@ -1002,7 +1068,9 @@ async function addBatch(files) {
   const ok = await ask({
     title: "Toplu yükleme özeti",
     html: `<p><b>${touchedDist.length} ilçe listesi · ${xlMahs.size} mahalle (Excel) · ${kmlFilesCount} KML dosyası</b></p>
-      <p>Toplam parsel: <b>${totalP}</b> · Sınırlı: <b>${withGeo}</b> · Sınırsız: <b>${totalP - withGeo}</b> · Eşleşen poligon: <b>${kmlMatched}</b></p>
+      <p>Toplam parsel: <b>${totalP}</b> · Sınırlı: <b>${withGeo}</b> · Sınırsız: <b>${totalP - withGeo}</b> · Eşleşen poligon: <b>${kmlMatched}</b>${deskKept ? ` · Masaüstü sınırı korundu: <b>${deskKept}</b>` : ""}</p>
+      ${keptTotal || goneTotal ? `<p>Yeni Excel'de olmayan <b>${keptTotal}</b> tespitli taşınmaz korundu, <b>${goneTotal}</b> taşınmaz listeden çıkacak.</p>` : ""}
+      ${moveOps.length ? `<p>Taşınacak kayıt: <b>${moveOps.length}</b> (${delPkgIds.length} eski liste silinecek).</p>` : ""}
       ${noKmlMah.length ? `<p><b>KML'si olmayan mahalle (${noKmlMah.length}):</b> ${esc(noKmlMah.slice(0, 10).map(x => x.split("|")[1]).join(", "))}</p>` : ""}
       ${noXlMah.length ? `<p><b>Excel'i olmayan KML (${noXlMah.length}):</b> ${esc(noXlMah.slice(0, 10).map(x => x.split("|")[1]).join(", "))}</p>` : ""}
       ${unmatched.length ? `<details><summary>Listede yok (${unmatched.length})</summary>${ul(unmatched)}</details>` : ""}
@@ -1010,13 +1078,31 @@ async function addBatch(files) {
     buttons: [["", "Vazgeç"], ["1", "Kaydet", "main"]]
   });
   if (!ok) return;
-  for (const id of touchedPkgIds) {
-    const pk = nextPacks.get(id);
-    await S.putPackage(pk);
+
+  const putList = [...touchedPkgIds].map(id => nextPacks.get(id)).filter(Boolean);
+  try {
+    await S.applyBatch({ put: putList, moves: moveOps, del: delPkgIds });
+  } catch (e) {
+    alarm(`Toplu yükleme kaydedilemedi: ${e.message || e}`);
+    return;
+  }
+  // Bellek güncellemesi yalnızca veritabanı işlemi başarılıysa yapılır
+  for (const pk of putList) {
     const i = packs.findIndex(x => x.id === pk.id);
     if (i >= 0) packs[i] = pk; else packs.push(pk);
+    if (!recsBy.has(pk.id)) recsBy.set(pk.id, new Map());
   }
-  if (!pkg && packs.length) await usePackage(packs[0].id);
+  for (const m of moveOps) {
+    const fromM = recsBy.get(m.fromPkgId), toM = recsBy.get(m.toPkgId);
+    if (fromM) fromM.delete(m.fromPropId);
+    if (toM) toM.set(m.toPropId, { ...m.record, propertyId: m.toPropId });
+  }
+  for (const id of delPkgIds) {
+    const i = packs.findIndex(x => x.id === id);
+    if (i >= 0) packs.splice(i, 1);
+    recsBy.delete(id);
+  }
+  if ((!pkg || delPkgIds.includes(pkg.id)) && packs.length) await usePackage(packs[0].id);
   else if (pkg) await usePackage(pkg.id);
   toast(`Toplu yükleme tamamlandı: ${kmlMatched} sınır işlendi.`, 5000);
   if (view === "files") renderFiles();

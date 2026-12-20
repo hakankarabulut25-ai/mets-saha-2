@@ -62,3 +62,20 @@ export const deletePackage = pkgId => write(async s => {
   s.records.delete(range(pkgId));
   s.packages.delete(pkgId);
 });
+
+/** Toplu yükleme: paket yazma, kayıt taşıma ([pkgId, propertyId]) ve eski paket silme TEK işlemde. */
+export const applyBatch = ({ put = [], moves = [], del = [] } = {}) => write(async s => {
+  for (const pk of put) s.packages.put(pk, pk.id);
+  for (const m of moves) {
+    const rec = structuredClone(m.record);
+    rec.propertyId = m.toPropId;
+    const oldKey = [m.fromPkgId, m.fromPropId];
+    const newKey = [m.toPkgId, m.toPropId];
+    s.records.delete(oldKey);
+    s.records.put(rec, newKey);
+  }
+  for (const pkgId of del) {
+    s.records.delete(range(pkgId));
+    s.packages.delete(pkgId);
+  }
+});
