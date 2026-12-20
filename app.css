@@ -101,3 +101,14 @@ body[data-view=map] #toast{bottom:auto;top:calc(var(--st) + 116px);left:10px;rig
 #cam{position:fixed;inset:0;z-index:4000;background:#000;color:#fff}#cam video,#cam img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}#cam img{pointer-events:none}#cam p{position:absolute;left:16px;right:16px;top:calc(var(--st) + 12px);text-align:center;text-shadow:0 0 4px #000;font-weight:600}#cam>div{position:absolute;inset:auto 0 0;padding:10px 16px calc(var(--sb) + 14px);background:#000a}#cam input{width:100%;min-height:36px;accent-color:#fff}#cam button:not(.main){color:var(--text)}
 #dlg .link{margin-right:14px}
 .pl span{white-space:nowrap}input[type=range]:not([type=checkbox]){-webkit-appearance:auto;appearance:auto;border:0;background:none;padding:0}
+
+/* 2.1.1 eklentileri: Güneş Modu ve maskeli T.C./VKN alanı */
+.files-h{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sun-btn{min-height:40px;padding:6px 12px;border-color:#ffffff88;background:#ffffff1a;color:#fff;font-size:14px}
+.sun-btn[aria-pressed=true]{background:#ffd21f;border-color:#ffd21f;color:#000}
+.id-row{display:flex;gap:8px;align-items:center;margin-top:5px}.id-row input{margin-top:0;flex:1}.id-eye{flex:none;min-height:48px;padding:0 14px;font-size:15px}
+body.sun{--ink:#000;--text:#000;--dim:#1f1f1f;--paper:#fff;--card:#fff;--line:#000;--bad:#8f0000;--good:#004d24}
+body.sun button,body.sun .btn,body.sun input:not([type=checkbox]),body.sun select,body.sun textarea{border-width:2px;border-color:#000}
+body.sun .main,body.sun .opt[aria-pressed=true],body.sun .seg [aria-pressed=true]{background:#000;border-color:#000;color:#fff}
+body.sun .row,body.sun .sec{border-bottom:2px solid #000}
+body.sun .top,body.sun .rec-top,body.sun .files-h{background:#000}

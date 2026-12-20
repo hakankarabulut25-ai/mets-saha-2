@@ -15,3 +15,17 @@ EKLENENLER
 - Kişi kartları, adını vermeyen kişi, hak soruları
 - İşler bölümü, Köyden çıkıyorum, Word tutanak taslağı (Ek-8 formu değildir)
 - ZIP'teki fotoğraflara çekim saati ve konum (EXIF)
+
+---
+METS Saha 2.1.1 (20.12.2026 — Birleştirilmiş Sürüm)
+
+Claude'un 2.1.0 tabanı (zip.js, exif.js, docx.js ve tüm Milli Emlak özellikleri) aynen korundu;
+ek olarak şu 7 düzeltme ve iyileştirme eklendi:
+- core.js (readKml, polygonArea, applyKml, parcelHoles): innerBoundaryIs iç boşluklarını net alandan düşme ve haritada gösterme.
+- core.js (checkDrawing): crosses() ile kesin kenar-kenar kesişim kontrolü (1 m tolerans korundu).
+- excel.js: writeXlsx içinde NaN/Infinity güvenli boş hücre, readXlsx içinde boolean (t="b") ve ../xl/... yolu.
+- app.js (addPhotos & addDating): c.dirty = false ataması store() başarısı sonrasına alındı.
+- app.js (deliver): 60 sn sabit URL iptali yerine pencere kapanışı sonrası 5 sn revoke.
+- app.js: Fotoğraf kaydında SHA-256 özeti (photoMeta.sha256).
+- app.js & app.css: Güneş Modu (WCAG AAA yüksek kontrast), maskeli T.C./VKN (Göster/Gizle) ve dışa aktarım öncesi KVKK uyarısı.
+- sw.js & core.js VERSION değeri "2.1.1" (CACHE = saha2-2.1.1) yapıldı.

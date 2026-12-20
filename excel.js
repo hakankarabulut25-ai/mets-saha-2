@@ -13,7 +13,7 @@ export function readXlsx(buf) {
   try { z = unzipSync(u8, { filter: f => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/[^/]+\.xml)$/.test(f.name) }); } catch { throw Error("Excel dosyası okunamadı."); }
   if (!z["xl/workbook.xml"]) throw Error("Bu dosya bir Excel (.xlsx) dosyası değil.");
   const strings = z["xl/sharedStrings.xml"] ? els(xml(z["xl/sharedStrings.xml"]), "si").map(si => els(si, "t").filter(t => t.parentNode.localName !== "rPh").map(t => t.textContent).join("")) : [];
-  const rels = new Map(els(xml(z["xl/_rels/workbook.xml.rels"]), "Relationship").map(r => [r.getAttribute("Id"), r.getAttribute("Target").replace(/^\/?(xl\/)?/, "xl/")]));
+  const rels = new Map(els(xml(z["xl/_rels/workbook.xml.rels"]), "Relationship").map(r => [r.getAttribute("Id"), r.getAttribute("Target").replace(/^(\.\.\/)+/, "").replace(/^\/?(xl\/)?/, "xl/")]));
   for (const sh of els(xml(z["xl/workbook.xml"]), "sheet")) {
     const id = [...sh.attributes].find(a => a.localName === "id" && a.name !== "sheetId")?.value, part = z[rels.get(id)];
     if (!part) continue;
@@ -23,7 +23,7 @@ export function readXlsx(buf) {
       for (const c of els(r, "c")) {
         const i = c.getAttribute("r") ? colIndex(c.getAttribute("r")) : next, t = c.getAttribute("t"), v = els(c, "v")[0]?.textContent ?? "";
         next = i + 1;
-        out[i] = t === "s" ? strings[+v] ?? "" : t === "inlineStr" ? els(c, "t").map(x => x.textContent).join("") : t === "str" ? v : t === "e" ? "" : v === "" ? "" : Number(v);
+        out[i] = t === "s" ? strings[+v] ?? "" : t === "inlineStr" ? els(c, "t").map(x => x.textContent).join("") : t === "str" ? v : t === "b" ? (v === "1" ? "Evet" : "Hayır") : t === "e" ? "" : v === "" ? "" : Number(v);
       }
       rows.push(Array.from(out, x => typeof x === "string" ? x.trim() : x ?? ""));
     }
@@ -72,7 +72,7 @@ export function rowsToProperties(rows, head, map) {
 const esc = v => String(v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 /** columns: [{title,width}] · rows: değer dizileri (sayı → sayı hücresi, metin → metin hücresi) */
 export function writeXlsx(sheetName, columns, rows) {
-  const line = (cells, n, style) => `<row r="${n}">${cells.map((v, i) => v === "" || v == null ? "" : typeof v === "number" ? `<c r="${colName(i)}${n}" s="${Number.isInteger(v) ? 2 : 3}"><v>${v}</v></c>` : `<c r="${colName(i)}${n}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`).join("")}</row>`;
+  const line = (cells, n, style) => `<row r="${n}">${cells.map((v, i) => v === "" || v == null || (typeof v === "number" && !Number.isFinite(v)) ? "" : typeof v === "number" ? `<c r="${colName(i)}${n}" s="${Number.isInteger(v) ? 2 : 3}"><v>${v}</v></c>` : `<c r="${colName(i)}${n}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`).join("")}</row>`;
   const last = colName(columns.length - 1), X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', M = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", P = "http://schemas.openxmlformats.org/package/2006";
   const files = {
     "[Content_Types].xml": `${X}<Types xmlns="${P}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,

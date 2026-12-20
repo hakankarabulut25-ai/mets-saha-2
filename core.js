@@ -1,7 +1,7 @@
 // METS Saha 2 — çekirdek: biçimler, alan/mesafe hesabı, KML, doğrulama, METS dosya biçimi.
 // Bu dosya ekrana dokunmaz; bütün hesaplar burada durur.
 
-export const VERSION = "2.1.0";
+export const VERSION = "2.1.1";
 export const MAX_PHOTOS = 12;
 export const RESULTS = ["Boş-kullanılmıyor", "İşgalli", "Kısmen işgalli", "Kamu kullanımında", "Sınır ihtilafı", "Yerinde tespit edilemedi"];
 export const OCCUPIED = ["İşgalli", "Kısmen işgalli"];
@@ -49,6 +49,12 @@ export function validTckn(v) {
   const d = [...v].map(Number), odd = d[0] + d[2] + d[4] + d[6] + d[8], even = d[1] + d[3] + d[5] + d[7];
   return (((odd * 7 - even) % 10) + 10) % 10 === d[9] && d.slice(0, 10).reduce((a, b) => a + b, 0) % 10 === d[10];
 }
+/** T.C. / VKN numarasını son 4 hanesi görünür şekilde maskeler. */
+export function maskId(v) {
+  const s = String(v ?? "").replace(/\s/g, "");
+  if (s.length <= 4) return s;
+  return "*".repeat(s.length - 4) + s.slice(-4);
+}
 export function validVkn(v) {
   if (!/^\d{10}$/.test(v)) return false;
   let sum = 0;
@@ -75,11 +81,20 @@ function local(points) {
   const lat = points.reduce((a, p) => a + p[1], 0) / points.length, k = scaleAt(lat), o = points[0];
   return points.map(p => [(p[0] - o[0]) * k.x, (p[1] - o[1]) * k.y]);
 }
-export function polygonArea(points) {
+function ringArea(points) {
   if (!points || points.length < 3) return 0;
   const q = local(points); let s = 0;
   for (let i = 0, j = q.length - 1; i < q.length; j = i++) s += q[j][0] * q[i][1] - q[i][0] * q[j][1];
   return Math.abs(s) / 2;
+}
+export function polygonArea(points, holes = []) {
+  const outer = ringArea(points);
+  if (!outer || !Array.isArray(holes) || !holes.length) return outer;
+  return Math.max(0, outer - holes.reduce((a, h) => a + ringArea(h), 0));
+}
+export function parcelHoles(p) {
+  const src = Array.isArray(p?.holes) ? p.holes : (Array.isArray(p?.kml?.holeCoords) ? p.kml.holeCoords : []);
+  return src.filter(h => Array.isArray(h) && h.length >= 3).map(h => h.map(q => [Number(q[0]), Number(q[1])]));
 }
 export function centroid(points) {
   if (!points.length) return null;
@@ -127,16 +142,39 @@ export function selfCrosses(pts) {
   return false;
 }
 /** İşgal çizimini parselle birlikte denetler. 1 m'ye kadar taşma dokunma payı sayılır. */
-export function checkDrawing(pts, parcel) {
-  const area = polygonArea(pts), total = polygonArea(parcel), percent = total ? area / total * 100 : null;
+function intersectPt(a, b, c, d) {
+  const r = [b[0] - a[0], b[1] - a[1]], s = [d[0] - c[0], d[1] - c[1]], den = r[0] * s[1] - r[1] * s[0];
+  if (Math.abs(den) < 1e-18) return null;
+  const u = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
+  const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den;
+  return (t >= 0 && t <= 1 && u >= 0 && u <= 1) ? t : null;
+}
+export function checkDrawing(pts, parcel, holes = []) {
+  const area = polygonArea(pts), total = polygonArea(parcel, holes), percent = total ? area / total * 100 : null;
   let problem = "";
   if (pts.length < 3) problem = "En az 3 köşe gerekli.";
   else if (selfCrosses(pts)) problem = "Çizgiler birbirini kesiyor.";
   else if (parcel.length) {
     const out = p => !inside(p, parcel) && nearestBorder(p, parcel).d > 1;
-    for (let i = 0; i < pts.length && !problem; i++) for (let t = 0; t < 1; t += .1) {
-      const b = pts[(i + 1) % pts.length];
-      if (out([pts[i][0] + (b[0] - pts[i][0]) * t, pts[i][1] + (b[1] - pts[i][1]) * t])) { problem = "Çizim parsel sınırını aşıyor."; break; }
+    for (let i = 0; i < pts.length && !problem; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const ts = [0, 0.25, 0.5, 0.75, 1];
+      for (let j = 0; j < parcel.length; j++) {
+        const c = parcel[j], d = parcel[(j + 1) % parcel.length];
+        if (crosses(a, b, c, d)) {
+          const t = intersectPt(a, b, c, d);
+          if (t != null) ts.push(t);
+        }
+      }
+      ts.sort((x, y) => x - y);
+      for (let k = 0; k < ts.length && !problem; k++) {
+        const t = ts[k];
+        if (out([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])) problem = "Çizim parsel sınırını aşıyor.";
+        if (!problem && k + 1 < ts.length) {
+          const tm = (t + ts[k + 1]) / 2;
+          if (out([a[0] + (b[0] - a[0]) * tm, a[1] + (b[1] - a[1]) * tm])) problem = "Çizim parsel sınırını aşıyor.";
+        }
+      }
     }
   }
   return { area, percent, total, problem };
@@ -156,12 +194,22 @@ export function readKml(text, fileName = "") {
   if (doc.getElementsByTagName("parsererror").length) throw Error(`${fileName}: KML okunamadı.`);
   const rows = [];
   for (const pm of doc.getElementsByTagName("Placemark")) {
+    const parseRing = el => {
+      let pts = (el?.textContent || "").trim().split(/\s+/).map(s => s.split(",").slice(0, 2).map(Number)).filter(a => a.length === 2 && a.every(Number.isFinite));
+      if (pts.length > 3 && pts[0][0] === pts.at(-1)[0] && pts[0][1] === pts.at(-1)[1]) pts = pts.slice(0, -1);
+      return pts;
+    };
     const rings = [...pm.getElementsByTagName("Polygon")].map(poly => {
       const outer = poly.getElementsByTagName("outerBoundaryIs")[0] || poly;
-      let pts = (outer.getElementsByTagName("coordinates")[0]?.textContent || "").trim().split(/\s+/).map(s => s.split(",").slice(0, 2).map(Number)).filter(a => a.length === 2 && a.every(Number.isFinite));
-      if (pts.length > 3 && pts[0][0] === pts.at(-1)[0] && pts[0][1] === pts.at(-1)[1]) pts = pts.slice(0, -1);
-      return { pts, holes: poly.getElementsByTagName("innerBoundaryIs").length };
-    }).filter(r => r.pts.length >= 3).sort((a, b) => polygonArea(b.pts) - polygonArea(a.pts));
+      const pts = parseRing(outer.getElementsByTagName("coordinates")[0]);
+      const holeCoords = [];
+      for (const inner of poly.getElementsByTagName("innerBoundaryIs")) {
+        const lrs = inner.getElementsByTagName("LinearRing");
+        const coordsEls = lrs.length ? [...lrs].map(lr => lr.getElementsByTagName("coordinates")[0]) : [...inner.getElementsByTagName("coordinates")];
+        for (const ce of coordsEls) { const hp = parseRing(ce); if (hp.length >= 3) holeCoords.push(hp); }
+      }
+      return { pts, holes: holeCoords.length, holeCoords };
+    }).filter(r => r.pts.length >= 3).sort((a, b) => polygonArea(b.pts, b.holeCoords) - polygonArea(a.pts, a.holeCoords));
     if (!rings.length) continue;
     const data = new Map();
     for (const d of pm.getElementsByTagName("Data")) data.set(key(d.getAttribute("name")), (d.getElementsByTagName("value")[0]?.textContent || "").trim());
@@ -169,7 +217,7 @@ export function readKml(text, fileName = "") {
     const get = (...n) => { for (const x of n) { const v = data.get(key(x)); if (v) return v; } return ""; };
     const name = (pm.getElementsByTagName("name")[0]?.textContent || "").trim(), m = name.match(/(\d+)\s*[-/ ]?\s*ada\s*[-/ ]?\s*(\d+)/i);
     rows.push({
-      geometry: rings[0].pts, parts: rings.length, holes: rings.reduce((a, r) => a + r.holes, 0), fileName, name,
+      geometry: rings[0].pts, holeCoords: rings[0].holeCoords, parts: rings.length, holes: rings.reduce((a, r) => a + r.holes, 0), fileName, name,
       takbisno: get("takbisno", "zeminid", "zemin no", "taşınmaz no", "tasinmazno"), il: get("idari_il_ad", "il"),
       ilce: get("idari_ilce_ad", "ilçe", "ilce"), mahalle: get("idari_mahalle_ad", "mahalle", "mahallesi"),
       ada: get("tapu_bilgileri_ada_no", "ada", "ada no") || m?.[1] || "", parsel: get("tapu_bilgileri_parsel_no", "parsel", "parselno", "parsel no") || m?.[2] || "",
@@ -191,15 +239,17 @@ export function matchKml(row, props) {
   return { items: x, sure: !!(row.ada && m && i), method: "ilce-mahalle-ada-parsel" };
 }
 export function applyKml(row, p, sure, method, others) {
-  const why = [], area = polygonArea(row.geometry), tak = parseNumber(p.yuzolcumu), diff = tak ? Math.abs(area - tak) / tak * 100 : null;
+  const holeCoords = Array.isArray(row.holeCoords) ? row.holeCoords : [];
+  const why = [], area = polygonArea(row.geometry, holeCoords), tak = parseNumber(p.yuzolcumu), diff = tak ? Math.abs(area - tak) / tak * 100 : null;
   if (diff != null && diff > 10) why.push(`tapu alanından %${diff.toFixed(0)} farklı`);
   if (!sure) why.push("KML'de ilçe/mahalle/ada bilgisi eksik");
   if (row.parts > 1) why.push(`${row.parts} parçalı, en büyüğü alındı`);
-  if (row.holes) why.push("içinde boşluk (ada) var");
+  if (holeCoords.length) why.push(`${holeCoords.length} iç boşluk alandan düşüldü`);
   const c = centroid(row.geometry), ref = others.filter(o => o !== p && geometry(o).length && placeName(o.ilce) === placeName(p.ilce)).map(o => distance(c, centroid(geometry(o)))).sort((a, b) => a - b);
   if (c[0] < 25 || c[0] > 46 || c[1] < 35 || c[1] > 43) why.push("konum Türkiye dışında");
   else if (ref.length && ref[0] > 80000) why.push("aynı ilçedeki diğer parsellere çok uzak");
   p.geometry = row.geometry;
+  if (holeCoords.length) p.holes = holeCoords; else delete p.holes;
   p.kml = { ...(p.kml || {}), status: why.length ? "review" : "matched", message: why.length ? `Kontrol edin: ${why.join(" · ")}` : "KML eşleşti", candidateCount: 1, invalidCount: 0, matchMethod: `mobile-${method}`, sourceFile: row.fileName, source: "TKGM/MEGSİS manuel KML", mobileAddedAt: new Date().toISOString(), areaDifferencePercent: diff == null ? null : Number(diff.toFixed(2)), takbisno: row.takbisno };
   return why;
 }
@@ -249,7 +299,7 @@ export function clearOccupant(r) { for (const k of OCC_FIELDS) r.report[k] = k =
 /** Tamamlama denetimi. errors: tamamlamayı engeller · warnings: onay ister. */
 export function validate(p, r, photoCount) {
   const errors = [], warnings = [], rep = r.report, res = str(rep.tespitSonucu), occ = OCCUPIED.includes(res), g = r.saha.gps;
-  const area = parseNumber(rep.kullanimAlani), total = parseNumber(p.yuzolcumu) || polygonArea(geometry(p));
+  const area = parseNumber(rep.kullanimAlani), total = parseNumber(p.yuzolcumu) || polygonArea(geometry(p), parcelHoles(p));
   if (!res) errors.push("Tespit sonucu seçilmedi");
   if (occ) {
     if (!str(rep.kullanimAmaclari)) errors.push("Kullanım amacı seçilmedi");
@@ -261,7 +311,7 @@ export function validate(p, r, photoCount) {
     const id = str(rep.kullaniciKimlik).replace(/\s/g, "");
     if (id && !validTckn(id) && !validVkn(id)) warnings.push("T.C./VKN doğrulanamadı, rakamları kontrol edin");
     const d = drawing(r);
-    if (d.length) { const c = checkDrawing(d, geometry(p)); if (c.problem) errors.push(`İşgal çizimi: ${c.problem}`); }
+    if (d.length) { const c = checkDrawing(d, geometry(p), parcelHoles(p)); if (c.problem) errors.push(`İşgal çizimi: ${c.problem}`); }
     else if (res === "Kısmen işgalli" && geometry(p).length) warnings.push("İşgal alanı haritada çizilmedi");
   }
   if (occ) {
