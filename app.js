@@ -2,6 +2,9 @@
 import * as C from "./core.js";
 import * as S from "./store.js";
 import { readXlsx, writeXlsx, guessColumns, rowsToProperties, FIELDS } from "./excel.js";
+import { openZip } from "./zip.js";
+import { writeDocx } from "./docx.js";
+import { stampJpeg } from "./exif.js";
 import { Zip, ZipPassThrough, unzipSync, strToU8, strFromU8 } from "./fflate.js";
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -11,7 +14,7 @@ const pref = (k, v) => { try { if (v === undefined) return JSON.parse(localStora
 const uuid = () => crypto.randomUUID?.() || [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("");
 const nowIso = () => new Date().toISOString();
 
-let packs = [], pkg = null, recs = new Map(), cur = null; // cur: açık tespit {p, r, base, dirty}
+let packs = [], pkg = null, recs = new Map(), recsBy = new Map(), people = [], cur = null; // cur: açık tespit {p, r, base, dirty}
 const ui = { sort: pref("sort") || "no", state: "all", q: "", ilce: "", mah: "", shown: 60 };
 
 /* ---------- bildirim ve pencere ---------- */
@@ -51,17 +54,27 @@ function startGps() {
   }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
 }
 function stopGps() { if (watch !== null) navigator.geolocation.clearWatch(watch); watch = null; }
+/** Yeni ölçüm bekler; kaba ise birkaç saniye daha iyisini arar. */
 async function needGps(ms = 15000) {
-  startGps();
-  for (let t = 0; t < ms && !freshGps() && !gpsErr; t += 200) await new Promise(r => setTimeout(r, 200));
-  if (!freshGps()) throw Error(gpsErr || "Konum alınamadı; açık alanda yeniden deneyin.");
-  return gps;
+  const t0 = Date.now(), fresh = () => gps && Date.parse(gps.at) >= t0 - 5000 ? gps : null; let best = null;
+  gpsErr = ""; startGps(); navigator.geolocation?.getCurrentPosition(gotGps, () => {}, { enableHighAccuracy: true, maximumAge: 0, timeout: ms });
+  while (Date.now() - t0 < ms && !gpsErr) { const g = fresh(); if (g && (!best || g.accuracy < best.accuracy)) best = g; if (best && (best.accuracy <= 15 || Date.now() - t0 > 6000)) break; await new Promise(r => setTimeout(r, 200)); }
+  if (!best) throw Error(gpsErr || "Konum alınamadı; açık alanda yeniden deneyin.");
+  return best;
 }
-const gpsWanted = () => !document.hidden && pkg && (view === "map" || view === "rec" || (view === "list" && ui.sort !== "no"));
+/** Kamera veya kilit sonrası donan konum izlemeyi yeniden başlatır. */
+setInterval(() => { if (watch !== null && gpsWanted() && (!gps || Date.now() - Date.parse(gps.at) > 20000)) { stopGps(); startGps(); } }, 10000);
+async function goodGps(p) {
+  const g = await needGps(), at = [g.lon, g.lat], d = C.geometry(p).length ? C.distanceToParcel(at, C.geometry(p)) : 0;
+  if (g.accuracy > C.GPS_COARSE && !await confirmBox("Konum çok kaba", `Hata payı ±${Math.round(g.accuracy)} m. Açık alanda bekleyip yeniden deneyin. Hep böyleyse iPhone Ayarlar'da bu uygulama veya Safari için “Kesin Konum” açık olmalı.`, "Yine de kaydet")) return null;
+  if (d > C.farLimit(g.accuracy) && !await confirmBox("Parselden uzaktasınız", `Parsel sınırına ${C.fmtDist(d)}. Konum yine de kaydedilsin mi?`, "Yine de kaydet")) return null;
+  return g;
+}
+const gpsWanted = () => !document.hidden && pkg && (view === "map" || view === "rec" || view === "work" || (view === "list" && ui.sort !== "no"));
 let gpsAt = 0, gpsPos = null;
 function onGps() {
   if (view === "map") drawMe();
-  if (view === "rec") renderPlace();
+  if (view === "rec") { renderPlace(); renderWays(); }
   if (view === "list" && ui.sort !== "no" && gps) { const far = !gpsPos || C.distance(gpsPos, here()) > 15; if (far && Date.now() - gpsAt > 4000) { gpsAt = Date.now(); gpsPos = here(); renderRows(); } }
 }
 
@@ -72,24 +85,26 @@ const label = p => `${p.ada || "—"} / ${p.parsel || "—"}`;
 const placeText = () => [ui.ilce, ui.mah].filter(Boolean).join(" · ") || "Bütün taşınmazlar";
 async function usePackage(id) {
   pkg = packs.find(x => x.id === id) || null;
-  recs = pkg ? await S.records(pkg.id) : new Map();
+  recs = pkg ? recsBy.get(pkg.id) || new Map() : new Map(); if (pkg) recsBy.set(pkg.id, recs);
   pref("pkg", pkg?.id || "");
   const f = pref("place-" + pkg?.id) || {}, P = pkg?.properties || [];
   ui.ilce = P.some(p => p.ilce === f.ilce) ? f.ilce : "";
   ui.mah = P.some(p => p.mahalle === f.mah && p.ilce === (ui.ilce || p.ilce)) ? f.mah : "";
   ui.state = "all"; ui.q = ""; ui.shown = 60; picked.clear(); mapFit = true; filesDot();
 }
-async function store(list, opt) {
-  try { await S.saveRecords(pkg.id, list, opt); alarmOff(); }
+async function loadAll() { recsBy = new Map(); for (const x of packs) recsBy.set(x.id, await S.records(x.id)); }
+const everyRec = () => packs.flatMap(x => [...(recsBy.get(x.id) || new Map()).values()].map(r => ({ pack: x, r, p: x.properties.find(p => p.id === r.propertyId) })).filter(e => e.p));
+async function store(list, opt, id = pkg.id) {
+  try { await S.saveRecords(id, list, opt); alarmOff(); }
   catch (e) { alarm(/quota|space|large/i.test(`${e.name} ${e.message}`) ? "Telefonda yer kalmamış olabilir. Uygulamayı kapatmadan yedek alın." : `${e.message} Uygulamayı kapatmadan yedek alın.`); throw e; }
-  for (const r of list) recs.set(r.propertyId, r);
+  if (!recsBy.has(id)) recsBy.set(id, new Map()); for (const r of list) recsBy.get(id).set(r.propertyId, r);
   filesDot();
 }
-function filesDot() { $("#filesDot").hidden = ![...recs.values()].some(C.isUnexported); }
+function filesDot() { $("#filesDot").hidden = !everyRec().some(e => C.isUnexported(e.r)); $("#workDot").hidden = !everyRec().some(e => dueOf(e.r).some(d => !d.wait && C.daysLeft(d.due) <= 3)); }
 
 /* ---------- sayfalar ---------- */
 let view = "";
-const ROUTES = { liste: "list", harita: "map", dosya: "files", t: "rec" };
+const ROUTES = { isler: "work", liste: "list", harita: "map", dosya: "files", t: "rec" };
 async function route() {
   const [, name, id] = location.hash.split("/"), next = ROUTES[name] || (pkg ? "list" : "files");
   if (view === "rec" && cur) await leaveRecord();
@@ -97,12 +112,13 @@ async function route() {
   if (view === "list") ui.scroll = scrollY;
   if (draw && next !== "map") { draw = null; draft?.remove(); draft = null; mapFit = true; }
   view = next; document.body.classList.toggle("drawing", !!draw);
-  for (const v of ["list", "map", "files", "rec"]) $(`#v-${v}`).hidden = v !== view;
+  for (const v of ["list", "map", "work", "files", "rec"]) $(`#v-${v}`).hidden = v !== view;
   document.body.dataset.view = view;
   $$("#tabs a").forEach(a => a.toggleAttribute("aria-current", a.dataset.tab === view));
   if (view === "list") { renderList(); scrollTo(0, ui.scroll || 0); } else scrollTo(0, 0);
   if (view === "map") showMap();
   if (view === "files") renderFiles();
+  if (view === "work") renderWork();
   if (gpsWanted() && pref("gps")) startGps(); else if (!gpsWanted()) stopGps();
 }
 const swap = h => location.replace(h); // geçmişte iz bırakmadan ekran değiştirir
@@ -123,18 +139,19 @@ function renderList() {
   const P = place(), n = counts(P), pc = P.length ? n.done / P.length * 100 : 0;
   v.innerHTML = `<header class="top"><button class="place" data-act="place"><span>${esc(pkg.name)}</span><b>${esc(placeText())}</b></button>
     <div class="prog" role="img" aria-label="${P.length} taşınmazın ${n.done} tanesi tamamlandı"><i style="width:${pc}%"></i></div>
-    <p class="prog-t"><b>${n.done}</b> / ${P.length} tamamlandı</p></header>
+    <p class="prog-t"><b>${n.done}</b> / ${P.length} tamamlandı</p></header>${backupNote()}
     <div class="tools"><input id="q" type="search" inputmode="search" placeholder="Ada, parsel veya mahalle ara" value="${esc(ui.q)}" aria-label="Ara" autocomplete="off">
     <div class="seg" role="group" aria-label="Sıralama">${[["no", "Ada / parsel"], ["near", "En yakın"], ["route", "Rota"]].map(([k, t]) => `<button data-act="sort" data-v="${k}" aria-pressed="${ui.sort === k}">${t}</button>`).join("")}</div>
-    <div class="chips" role="group" aria-label="Durum">${[["all", "Hepsi", P.length], ["todo", "Yapılmadı", n.todo], ["draft", "Taslak", n.draft], ["revisit", "Tekrar", n.revisit], ["done", "Tamam", n.done]].map(([k, t, c]) => `<button data-act="state" data-v="${k}" aria-pressed="${ui.state === k}">${k === "all" ? "" : `<i class="dot ${k}"></i>`}${t} <em>${c}</em></button>`).join("")}</div></div>
+    <div class="chips" role="group" aria-label="Durum">${[["all", "Hepsi", P.length], ["todo", "Yapılmadı", n.todo], ["draft", "Taslak", n.draft], ["revisit", "Tekrar", n.revisit], ["done", "Tamam", n.done], ...(P.some(p => C.isDue(recOf(p))) ? [["due", "Yılı dolan", P.filter(p => C.isDue(recOf(p))).length]] : [])].map(([k, t, c]) => `<button data-act="state" data-v="${k}" aria-pressed="${ui.state === k}">${k === "all" ? "" : `<i class="dot ${k}"></i>`}${t} <em>${c}</em></button>`).join("")}</div></div>
     <div id="rows"></div>`;
   renderRows();
 }
 const byNo = (a, b) => String(a.ilce).localeCompare(String(b.ilce), "tr") || String(a.mahalle).localeCompare(String(b.mahalle), "tr") || String(a.ada).localeCompare(String(b.ada), "tr", { numeric: true }) || String(a.parsel).localeCompare(String(b.parsel), "tr", { numeric: true });
-const openWork = p => C.stateOf(recOf(p)) !== "done";
+const openWork = p => C.stateOf(recOf(p)) !== "done" || C.isDue(recOf(p));
+function backupNote() { const t = everyRec().filter(e => C.touched(e.r)), last = t.reduce((a, e) => (e.r.saha.updatedAt || "") > a ? e.r.saha.updatedAt : a, ""), b = pref("backupAt") || "", first = t.reduce((a, e) => { const u = e.r.saha.updatedAt || ""; return u > b && (!a || u < a) ? u : a; }, ""); if (!first || last <= b || Date.now() - Date.parse(first) < 2 * 864e5) return ""; return `<button class="warnbar" data-act="backup">${Math.floor((Date.now() - Date.parse(first)) / 864e5)} gündür yedeklenmemiş kayıt var. Şimdi yedek al</button>`; }
 function listRows() {
   const q = C.upper(ui.q).replace(/\s*\/\s*/g, "/");
-  const P = place().filter(p => (ui.state === "all" || C.stateOf(recOf(p)) === ui.state) && (!q || C.upper(`${p.ada}/${p.parsel} ${p.mahalle} ${p.ilce} ${p.tasinmazNo || ""} ${p.zeminId || ""}`).includes(q)));
+  const P = place().filter(p => (ui.state === "all" || (ui.state === "due" ? C.isDue(recOf(p)) : C.stateOf(recOf(p)) === ui.state)) && (!q || C.upper(`${p.ada}/${p.parsel} ${p.mahalle} ${p.ilce} ${p.tasinmazNo || ""} ${p.zeminId || ""}`).includes(q)));
   const me = here();
   if (ui.sort === "no" || !me) return { rows: P.sort(byNo).map(p => ({ p })), note: ui.sort === "no" ? "" : gpsErr || "Konum bekleniyor…" };
   const X = P.filter(p => openWork(p) || ui.state === "done"), geo = X.filter(p => C.geometry(p).length), no = X.length - geo.length;
@@ -149,7 +166,7 @@ function renderRows() {
   const { rows, note, map } = listRows(), many = !ui.mah;
   box.innerHTML = (note ? `<p class="note">${esc(note)}${map ? ' <button class="link" data-act="routeMap">Haritada göster</button>' : ""}</p>` : "") + (rows.length ? rows.slice(0, ui.shown).map(({ p, d, n }) => {
     const r = recOf(p), st = C.stateOf(r), g = C.geometry(p).length, res = C.str(r?.report?.tespitSonucu);
-    return `<a class="row" href="#/t/${encodeURIComponent(p.id)}">${n ? `<span class="stop">${n}</span>` : shape(p, st)}<span class="row-m"><b>${esc(label(p))}</b><span>${esc([many && p.mahalle, p.yuzolcumu && `${p.yuzolcumu} m²`, p.cinsi].filter(Boolean).join(" · "))}</span>${st !== "todo" && res ? `<span class="res">${esc(res)}</span>` : ""}</span><span class="row-r"><span class="st ${st}">${C.STATE_TEXT[st]}</span>${d != null ? `<b>${C.fmtDist(d) || "0 m"}</b>` : !g ? "<small>KML yok</small>" : C.kmlNeedsReview(p) ? "<small>KML kontrol</small>" : ""}</span></a>`;
+    return `<a class="row" href="#/t/${encodeURIComponent(p.id)}">${n ? `<span class="stop">${n}</span>` : shape(p, st)}<span class="row-m"><b>${esc(label(p))}</b><span>${esc([many && p.mahalle, p.yuzolcumu && `${p.yuzolcumu} m²`, p.cinsi].filter(Boolean).join(" · "))}</span>${st !== "todo" && res ? `<span class="res">${esc(res)}</span>` : ""}</span><span class="row-r"><span class="st ${st}">${C.STATE_TEXT[st]}</span>${C.isDue(r) ? "<small>Yılı doldu</small>" : ""}${d != null ? `<b>${C.fmtDist(d) || "0 m"}</b>` : !g ? "<small>KML yok</small>" : C.kmlNeedsReview(p) ? "<small>KML kontrol</small>" : ""}</span></a>`;
   }).join("") + (rows.length > ui.shown ? `<button class="wide" data-act="more">${rows.length - ui.shown} parsel daha</button>` : "") : `<p class="none">Bu seçime uyan parsel yok.</p>`);
 }
 async function choosePlace() {
@@ -188,7 +205,8 @@ function showMap() {
     setTiles(TILE[pref("tile")] ? pref("tile") : "uydu");
     map.on("click", e => draw ? addCorner(e.latlng) : select(null)).on("zoomend", showLabels).on("dragstart", () => { follow = false; renderMapUi(); });
   }
-  map.invalidateSize(); renderMap(); renderMapUi(); drawMe();
+  map.invalidateSize(); if (fitTo) { const [g, pad, maxZoom] = fitTo; fitTo = null; mapFit = false; map.fitBounds(L.latLngBounds(g.map(ll)), { padding: pad, maxZoom, animate: false }); }
+  renderMap(); renderMapUi(); drawMe();
 }
 function layerStyle(p) {
   const r = recOf(p), st = C.stateOf(r), on = picked.has(p.id) || sel === p.id, no = bulk && blocked(p);
@@ -222,7 +240,7 @@ function drawMe() {
 }
 function renderMapUi() {
   const none = pkg && !place().some(p => C.geometry(p).length);
-  $("#mapTop").innerHTML = draw ? `<div class="mbar"><b>${esc(label(draw.p))} · işgal alanı</b><span>Köşelere sırayla dokunun.</span></div>` : bulk ? `<div class="mbar"><b>Toplu “Boş” kaydı</b><span>Boş olduğunu gördüğünüz parsellere dokunun. Kesik çizgililer seçilemez: eski işgal bilgisi var.</span></div>` : `<button class="place" data-act="place"><span>${esc(pkg?.name || "")}</span><b>${esc(pkg ? placeText() : "Liste eklenmedi")}</b></button>${none ? '<p class="mnote">Bu seçimde sınırı (KML) olan parsel yok. Dosyalar bölümünden KML ekleyin.</p>' : ""}${mapRoute ? '<button class="mchip" data-act="routeOff">Rotayı kapat</button>' : ""}`;
+  $("#mapTop").innerHTML = draw ? `<div class="mbar"><b>${esc(label(draw.p))} · işgal alanı</b><span>Köşelere sırayla dokunun.${draw.old.length > 2 ? " Beyaz kesik çizgi: geçen dönem." : ""}</span></div>` : bulk ? `<div class="mbar"><b>Toplu “Boş” kaydı</b><span>Boş olduğunu gördüğünüz parsellere dokunun. Kesik çizgililer seçilemez: eski işgal bilgisi var.</span></div>` : `<button class="place" data-act="place"><span>${esc(pkg?.name || "")}</span><b>${esc(pkg ? placeText() : "Liste eklenmedi")}</b></button>${none ? '<p class="mnote">Bu seçimde sınırı (KML) olan parsel yok. Dosyalar bölümünden KML ekleyin.</p>' : ""}${mapRoute ? '<button class="mchip" data-act="routeOff">Rotayı kapat</button>' : ""}`;
   $("#mapSide").innerHTML = `<button data-act="me" aria-pressed="${follow}" aria-label="Konumumu göster"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button><button data-act="tiles" aria-label="Harita görünümü"><svg viewBox="0 0 24 24"><path d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5"/></svg></button>${draw || bulk || !pkg ? "" : '<button data-act="bulk" aria-label="Toplu boş kaydı"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM8 12l3 3 5-6"/></svg></button>'}`;
   renderCard();
 }
@@ -241,19 +259,20 @@ function renderCard() {
   c.innerHTML = `<div class="card"><div class="card-h"><p class="big">${esc(label(p))}</p><span class="st ${st}">${C.STATE_TEXT[st]}</span></div><p class="dim">${esc([p.mahalle, p.yuzolcumu && `${p.yuzolcumu} m²`, p.cinsi].filter(Boolean).join(" · "))}</p>${d != null ? `<p>${d === 0 ? "Parselin içindesiniz" : `Sınırına ${C.fmtDist(d)}`}</p>` : ""}<div class="btns"><a class="btn" target="_blank" rel="noopener" href="${C.navUrl(C.navTarget(p, r, here()), iOS)}">Yol tarifi</a><a class="btn main" href="#/t/${encodeURIComponent(p.id)}">${st === "todo" ? "Tespite başla" : "Tespiti aç"}</a></div></div>`;
 }
 /* toplu boş */
-const blocked = p => C.stateOf(recOf(p)) !== "done" && C.hasOccupant(p, recOf(p));
+const bulkClosed = p => recOf(p)?.status === "completed" && !C.isDue(recOf(p));
+const blocked = p => !bulkClosed(p) && C.hasOccupant(p, recOf(p));
 function pick(p) {
-  if (recOf(p)?.status === "completed") return toast(`${label(p)} zaten tamamlanmış.`);
+  if (bulkClosed(p)) return toast(`${label(p)} zaten tamamlanmış.`);
   if (blocked(p)) return toast(`${label(p)}: eski işgal bilgisi var, tek tek açıp tespit edin.`);
   picked.has(p.id) ? picked.delete(p.id) : picked.add(p.id);
   layers.get(p.id).setStyle(layerStyle(p)); renderCard();
 }
 async function saveBulk() {
-  const P = pkg.properties.filter(p => picked.has(p.id) && !blocked(p) && recOf(p)?.status !== "completed"), dr = P.filter(p => C.touched(recOf(p))).length;
+  const P = pkg.properties.filter(p => picked.has(p.id) && !blocked(p) && !bulkClosed(p)), dr = P.filter(p => C.touched(recOf(p))).length;
   if (!P.length) return;
   if (!await confirmBox(`${P.length} parsel “Boş” kaydedilsin mi?`, `${P.slice(0, 12).map(label).join(", ")}${P.length > 12 ? ` ve ${P.length - 12} parsel daha` : ""}\n\nHepsi “Boş-kullanılmıyor” sonucuyla tamamlanacak.${dr ? ` ${dr} taslaktaki açıklama, not, fotoğraf ve imza korunur.` : ""}`, "Boş olarak kaydet")) return;
   const at = nowIso(), list = P.map(p => {
-    const r = structuredClone(recOf(p) || C.newRecord(p));
+    const o = recOf(p), r = o && C.isDue(o) ? C.newRound(o) : structuredClone(o || C.newRecord(p));
     r.report = { ...r.report, tespitSonucu: ["Boş-kullanılmıyor"] }; r.status = "completed";
     Object.assign(r.saha, { updatedAt: at, completedAt: at, bulkAction: "Boş-kullanılmıyor", bulkActionAt: at, bulkSource: "map-selection", revisit: { required: false, reason: "" } });
     C.pushHistory(r, C.snapshot(r, "METS Saha · Toplu işlem"));
@@ -263,11 +282,12 @@ async function saveBulk() {
   bulk = false; picked.clear(); restyle(); renderMapUi(); toast(`${P.length} parsel “Boş” olarak tamamlandı.`);
 }
 /* işgal çizimi */
-function startDraw(p) { draw = { p, pts: C.drawing(cur.r) }; sel = null; bulk = false; mapRoute = false; mapFit = false; const back = p.id; draw.back = back; swap("#/harita"); setTimeout(() => { map.fitBounds(L.latLngBounds(C.geometry(p).map(ll)), { padding: [50, 130], maxZoom: 20, animate: false }); renderMap(); renderMapUi(); }, 60); }
+function startDraw(p) { draw = { p, pts: C.drawing(cur.r), old: C.drawing(cur.r.rounds?.at(-1)) }; sel = null; bulk = false; mapRoute = false; mapFit = false; draw.back = p.id; fitTo = [C.geometry(p), [50, 130], 20]; swap("#/harita"); }
+let fitTo = null; // harita görünür olunca yaklaşılacak parsel
 let draft = null;
 function drawDraft() {
   draft?.remove(); const g = draw.pts.map(ll);
-  draft = L.layerGroup([g.length > 2 ? L.polygon(g, { pane: "draw", color: "#ff3b30", weight: 3, fillOpacity: .3, interactive: false }) : L.polyline(g, { pane: "draw", color: "#ff3b30", weight: 3, interactive: false }), ...g.map(q => L.marker(q, { interactive: false, icon: L.divIcon({ className: "corner", iconSize: [16, 16] }) }))]).addTo(map);
+  draft = L.layerGroup([g.length > 2 ? L.polygon(g, { pane: "draw", color: "#ff3b30", weight: 3, fillOpacity: .3, interactive: false }) : L.polyline(g, { pane: "draw", color: "#ff3b30", weight: 3, interactive: false }), ...(draw.old?.length > 2 ? [L.polygon(draw.old.map(ll), { pane: "draw", color: "#fff", weight: 2, dashArray: "5 6", fill: false, interactive: false })] : []), ...g.map(q => L.marker(q, { interactive: false, icon: L.divIcon({ className: "corner", iconSize: [16, 16] }) }))]).addTo(map);
 }
 function addCorner(q) {
   let pt = [q.lng, q.lat]; const g = C.geometry(draw.p);
@@ -292,7 +312,7 @@ async function endDraw(save) {
 let urls = [], saveT = null;
 const locked = () => cur?.r.status === "completed";
 function openRecord(p) {
-  const r = structuredClone(recOf(p) || C.newRecord(p));
+  const r = structuredClone(recOf(p) || C.newRecord(p)); r.rounds ||= []; r.history ||= [];
   cur = { p, r, base: structuredClone(r), dirty: false };
   renderRecord();
 }
@@ -302,29 +322,41 @@ function renderRecord() {
   const f = (k, t, a = "") => `<label>${t}<input name="${k}" value="${esc(C.str(rep[k]))}" ${a} ${dis} autocomplete="off"></label>`;
   const s = r.saha, notes = s.fieldNoteTags || [], tasks = s.officeTasks || [], more = notes.length || tasks.length || s.fieldNote, dup = pkg.properties.filter(x => x !== p && x.ilce === p.ilce && x.mahalle === p.mahalle && x.ada === p.ada && x.parsel === p.parsel).length;
   $("#v-rec").innerHTML = `<header class="rec-top"><button class="back" data-act="back" aria-label="Geri"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><div><h1>${esc(label(p))}</h1><p>${esc([p.mahalle, p.ilce].filter(Boolean).join(", "))}</p></div><span id="recSt" class="st ${st}">${C.STATE_TEXT[st]}</span></header>
-  ${L_ ? `<div class="lock"><b>Bu tespit tamamlandı</b><span>${C.fmtDate(s.completedAt)}. Değiştirmek için düzeltmeye açın; şimdiki hali geçmişte kalır.</span><button data-act="reopen">Düzeltmeye aç</button></div>` : ""}
+  ${L_ ? `<div class="lock"><b>Bu tespit tamamlandı</b><span>Tespit tarihi ${C.fmtDate(s.completedAt)}${s.correctedAt ? `, düzeltme ${C.fmtDate(s.correctedAt)}` : ""}.${C.isDue(r) ? " Üzerinden bir yıl geçti." : ""}</span><div class="btns"><button class="${C.isDue(r) ? "main" : ""}" data-act="round">Yeni dönem tespiti</button><button data-act="reopen">Yazım düzelt</button></div></div>` : ""}${roundBox(p, r)}
   <section class="sec"><p class="meta">${esc([p.yuzolcumu && `${p.yuzolcumu} m²`, p.cinsi, (p.tasinmazNo || p.zeminId) && `Taşınmaz no ${p.tasinmazNo || p.zeminId}`].filter(Boolean).join(" · "))}${dup ? `<br><b>Aynı ada/parselde ${dup + 1} kayıt var; taşınmaz numarasına bakın.</b>` : ""}</p>
     ${s.fieldNote || notes.length ? `<p class="memo"><b>Saha notu:</b> ${esc([...notes, s.fieldNote].filter(Boolean).join(" · "))}</p>` : ""}
     <div id="placeBox"></div></section>
   <fieldset class="sec" ${dis}><legend>Sonuç</legend><div class="opts two">${C.RESULTS.map(v => opt("tespitSonucu", v, C.str(rep.tespitSonucu) === v)).join("")}</div></fieldset>
-  <fieldset class="sec" id="occ" ${dis}><legend>Kullanım</legend>
+  <fieldset class="sec" id="occ" ${dis}><legend>Kullanım</legend><div id="who"></div>
     <div class="opts">${C.USES.map(v => opt("kullanimAmaclari", v, C.str(rep.kullanimAmaclari) === v)).join("")}</div>
     ${f("kullaniciAdi", "Kullanıcı / fuzuli şagil", 'autocapitalize="words"')}
     ${f("kullaniciKimlik", "T.C. / Vergi no", 'inputmode="numeric" maxlength="11"')}<p class="hint" id="idHint"></p>
     <div class="pair">${f("kullanimAlani", "Kullanım alanı (m²)", 'inputmode="decimal"')}<button type="button" data-act="draw" ${C.geometry(p).length ? "" : "disabled"}>Haritada çiz</button></div><p class="hint" id="areaHint"></p>
-    ${f("baslangicTarihi", "Kullanım başlangıcı", 'type="date"')}
+    <p class="lbl big-l">Ne zamandan beri?</p>${f("baslangicTarihi", "Kullanım başlangıcı", 'type="date"')}
+    <p class="lbl">Bu tarihi nereden biliyoruz?</p><div class="opts">${C.BASES.map(v => opt("basis", v, s.startBasis === v)).join("")}</div>
+    <div id="dating"></div>
+    <p class="lbl">Kullanan ne diyor?</p><div class="opts">${Object.keys(C.CLAIMS).map(v => opt("claim", v, (s.claims || []).includes(v))).join("")}</div>
+    <label>Kendi sözleriyle<textarea id="statement" rows="2" ${dis}>${esc(s.statement || "")}</textarea></label>
+    <p class="lbl big-l">Gerçekten fuzuli şagil mi?</p>
+    <p class="lbl">Sözleşme, izin veya tahsis var mı?</p><div class="opts">${C.YNU.map(v => opt("contract", v, s.rights?.contract === v)).join("")}</div>
+    <p class="lbl">Taşınmazda payı var mı?</p><div class="opts">${C.YNU.map(v => opt("share", v, s.rights?.share === v)).join("")}</div>
+    <p class="lbl">Üzerindeki yapı kimin?</p><div class="opts">${C.BUILDINGS.map(v => opt("building", v, s.rights?.building === v)).join("")}</div><p class="bad" id="rightsHint"></p>
+    <label>Ecrimisil için bilgi (ürün, gelir, çevredeki kira)<textarea id="takdirBilgi" rows="2" ${dis}>${esc(s.takdirBilgi || "")}</textarea></label>
     <label>Adres / iletişim<textarea name="kullaniciAdres" rows="2" ${dis}>${esc(C.str(rep.kullaniciAdres))}</textarea></label></fieldset>
-  <section class="sec"><h2>Fotoğraf</h2><div id="photos" class="photos"></div>${L_ ? "" : `<label>Çekeceğiniz fotoğraf<select id="ptype">${C.PHOTO_TYPES.map(t => `<option ${t === (cur.ptype || "") ? "selected" : ""}>${t}</option>`).join("")}</select></label><div class="btns"><button type="button" class="main" data-act="camera">Fotoğraf çek</button><button type="button" data-act="gallery">Galeriden seç</button></div>`}</section>
+  <section class="sec"><h2>Fotoğraf</h2><div id="oldPhotos"></div><div id="photos" class="photos"></div>${L_ ? "" : `<label>Çekeceğiniz fotoğraf<select id="ptype">${C.PHOTO_TYPES.map(t => `<option ${t === (cur.ptype || "") ? "selected" : ""}>${t}</option>`).join("")}</select></label><div class="btns"><button type="button" class="main" data-act="camera">Fotoğraf çek</button><button type="button" data-act="gallery">Galeriden seç</button></div>`}</section>
   <section class="sec"><h2>Açıklama</h2><textarea name="aciklama" rows="4" aria-label="Açıklama" ${dis} placeholder="Sahada gördükleriniz">${esc(C.str(rep.aciklama))}</textarea></section>
   <fieldset class="sec" ${dis}><legend>İmza</legend><div class="opts two">${C.SIGN_STATES.map(v => opt("imzaDurumu", v, C.str(rep.imzaDurumu) === v)).join("")}</div><div id="signBox"></div></fieldset>
   <fieldset class="sec" ${dis}><label class="sw"><input type="checkbox" id="rev" ${s.revisit?.required ? "checked" : ""}><span>Tekrar gidilecek</span></label><div id="revWhy"></div></fieldset>
   <details class="sec" ${more ? "open" : ""}><summary>Saha notu ve büro işleri</summary><fieldset ${dis}><div class="opts">${C.NOTE_TAGS.map(v => opt("note", v, notes.includes(v))).join("")}</div><label>Bir sonraki gidiş için not<textarea id="fnote" rows="2">${esc(s.fieldNote || "")}</textarea></label><p class="lbl">Büroda yapılacaklar</p><div class="opts">${C.OFFICE_TASKS.map(v => opt("task", v, tasks.includes(v))).join("")}</div><button type="button" data-act="entry">${s.entryPoint ? "Giriş noktasını yenile" : "Bulunduğum yeri giriş noktası yap"}</button></fieldset></details>
+  <div id="takip"></div>
   ${r.history.length ? `<details class="sec"><summary>Geçmiş (${r.history.length})</summary><ol class="hist">${[...r.history].reverse().map(h => `<li><b>${esc(C.str(h.report?.tespitSonucu) || "Sonuç yok")}</b><span>${esc([C.fmtDate(h.at), C.str(h.report?.kullaniciAdi), C.str(h.report?.kullanimAlani) && `${C.str(h.report.kullanimAlani)} m²`, h.source].filter(Boolean).join(" · "))}</span>${h.photos?.[0]?.startsWith?.("data:image/") ? `<img alt="Önceki fotoğraf" src="${esc(h.photos[0])}">` : ""}</li>`).join("")}</ol></details>` : ""}
   ${L_ ? "" : '<div class="act-bar"><span id="saved" role="status"></span><button class="main" data-act="complete">Tespiti tamamla</button></div>'}`;
-  renderOcc(); renderPlace(); renderPhotos(); renderSign(); renderRevisit();
+  renderOcc(); renderPlace(); renderPhotos(); renderSign(); renderRevisit(); renderWho(); renderDating(); renderOldPhotos(); renderTakip();
   if (!L_ && C.touched(r)) $("#saved").textContent = `Kayıtlı · ${C.fmtDate(s.updatedAt)}`;
 }
 function renderOcc() {
+  const ri = C.rightsIssues(cur.r); $("#rightsHint").textContent = ri.length ? `Büroda incelenecek: ${ri.join(", ")}.` : "";
+  const dif = $("#diff"), ch = C.changes(cur.r); if (dif) dif.innerHTML = ch ? (ch.list.length ? `<b>Değişenler</b><ul>${ch.list.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "<b>Geçen tespitle aynı.</b>") : "";
   const { p, r } = cur, res = C.str(r.report.tespitSonucu), o = C.OCCUPIED.includes(res), left = !o && res && C.occupantIn({ ...r.report, tespitSonucu: [] });
   $("#occ").hidden = !o && !left; $("#occ").classList.toggle("stale", !!left);
   const id = C.str(r.report.kullaniciKimlik), ok = C.validTckn(id) || C.validVkn(id), h = $("#idHint");
@@ -370,7 +402,7 @@ async function flush(opt) {
   try { await store([c.r], opt); if (!c.dirty) pref("son", null); if (cur === c && $("#saved")) $("#saved").textContent = `Kaydedildi · ${new Date().toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}`; }
   catch (e) { c.dirty = true; if (cur === c && $("#saved")) $("#saved").textContent = "Kaydedilemedi"; throw e; }
 }
-async function leaveRecord() { try { await flush(); } catch {} urls.forEach(u => URL.revokeObjectURL(u)); urls = []; cur = null; $("#v-rec").innerHTML = ""; }
+async function leaveRecord() { try { await linkPerson(); await flush(); } catch {} [...urls, ...oldUrls].forEach(u => URL.revokeObjectURL(u)); urls = []; oldUrls = []; cur = null; $("#v-rec").innerHTML = ""; }
 function onHide() { if (cur?.dirty) { const { rev, ...r } = cur.r; try { localStorage.setItem(JOURNAL, JSON.stringify({ pkg: pkg.id, r })); } catch {} flush().catch(() => {}); } }
 /** Uygulama yazarken kapandıysa son yazılanları geri getirir. */
 async function recover() {
@@ -379,24 +411,24 @@ async function recover() {
   pref("son", null);
 }
 async function completeRecord() {
-  await flush(); const { p, r, base } = cur, photos = r.saha.photoMeta || [];
+  await linkPerson(); await flush(); const { p, r, base } = cur, photos = r.saha.photoMeta || [];
   if (r.saha.revisit?.required) return ask({ title: "Önce “Tekrar gidilecek” işaretini kaldırın", text: "Tekrar gidilecek parsel tamamlanmış sayılmaz. Bugünlük bu kadarsa geri dönün; yazdıklarınız kayıtlı." });
-  if (!r.saha.gps && freshGps()) { const d = C.geometry(p).length ? C.distanceToParcel(here(), C.geometry(p)) : 0; if (d <= Math.max(50, gps.accuracy * 2)) r.saha.gps = { ...gps }; }
+  if (!r.saha.gps && freshGps()) { const d = C.geometry(p).length ? C.distanceToParcel(here(), C.geometry(p)) : 0; if (gps.accuracy <= C.GPS_COARSE && d <= C.farLimit(gps.accuracy)) r.saha.gps = { ...gps }; }
   const v = C.validate(p, r, photos.length);
   if (v.errors.length) return ask({ title: "Tamamlamak için eksikler var", html: `<ul class="errs">${v.errors.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` });
   const res = C.str(r.report.tespitSonucu), wipe = !C.OCCUPIED.includes(res) && (C.occupantIn({ ...r.report, tespitSonucu: [] }) || C.drawing(r).length);
   if (wipe && !await confirmBox("Kullanım bilgileri silinecek", `Sonuç “${res}”. Kayıtta kullanıcı veya kullanım bilgisi duruyor${C.str(r.report.kullaniciAdi) ? ` (${C.str(r.report.kullaniciAdi)})` : ""}. Tamamlanırsa silinir${C.occupantIn(base.report) ? ", önceki hali geçmişte kalır" : ""}.`, "Sil ve devam et", "danger")) return;
   if (v.warnings.length && !await ask({ title: "Böyle tamamlansın mı?", html: `<ul>${v.warnings.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`, buttons: [["", "Geri dön"], ["1", "Tamamla", "main"]] })) return;
   if (wipe) { if (C.occupantIn(base.report)) C.pushHistory(r, { ...C.snapshot(base, "Silinmeden önceki bilgi"), at: base.saha.updatedAt || nowIso() }); C.clearOccupant(r); }
-  const at = nowIso(), score = Math.max(0, 100 - v.warnings.length * 6);
-  Object.assign(r.saha, { updatedAt: at, completedAt: at, evidence: { score, label: v.warnings.length ? "Kontrol" : "Hazır", missing: [], warn: v.warnings }, completionCheck: { score, label: v.warnings.length ? "Kontrol gerekli" : "Sahada tamam", critical: [], warn: v.warnings, at } });
+  const at = nowIso(), score = Math.max(0, 100 - v.warnings.length * 6), fix = !!(r.saha.reopenedAt && r.saha.completedAt); // düzeltme tespit tarihini değiştirmez
+  Object.assign(r.saha, { updatedAt: at, ...(fix ? { correctedAt: at } : { completedAt: at }), evidence: { score, label: v.warnings.length ? "Kontrol" : "Hazır", missing: [], warn: v.warnings }, completionCheck: { score, label: v.warnings.length ? "Kontrol gerekli" : "Sahada tamam", critical: [], warn: v.warnings, at } });
   const snap = C.snapshot(r); snap.photos = (await Promise.all(photos.slice(0, 1).map(m => thumb(m.id)))).filter(Boolean); C.pushHistory(r, snap);
   r.status = "completed";
   try { await flush({}); } catch (e) { r.status = "draft"; return; }
   toast(`${label(p)} tamamlandı.`); history.length > 1 ? history.back() : go("#/liste");
 }
 async function reopen() {
-  if (!await confirmBox("Düzeltmeye açılsın mı?", "Şimdiki hali geçmişte kalır. Kayıt taslağa döner; düzelttikten sonra yeniden tamamlamanız gerekir.", "Düzeltmeye aç")) return;
+  if (!await confirmBox("Yazım düzeltmesi mi?", `Yalnız yanlış yazılanı düzeltmek içindir; tespit tarihi (${C.fmtDate(cur.r.saha.completedAt, false)}) değişmez.\n\nParsele yeniden gittiyseniz geri dönüp “Yeni dönem tespiti”ni seçin.`, "Düzeltmeye aç")) return;
   const r = cur.r; C.pushHistory(r, C.snapshot(r)); r.status = "draft"; r.saha.reopenedAt = r.saha.updatedAt = nowIso();
   await flush({}); cur.base = structuredClone(r); renderRecord();
 }
@@ -408,21 +440,21 @@ async function toJpeg(src, max, q) {
 }
 const dataUrl = b => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = () => no(f.error); f.readAsDataURL(b); });
 async function thumb(id) { try { const x = await S.photo(id); return x ? await dataUrl(await toJpeg(new Blob([x.buf], { type: x.type }), 480, .6)) : ""; } catch { return ""; } }
-async function addPhotos(files, fromCamera) {
+async function addPhotos(files, fromCamera, ref = null) {
   const c = cur; if (!c || locked() || !files.length) return;
-  const type = c.ptype || C.PHOTO_TYPES[0], g = C.geometry(c.p); let pos = null;
-  if (fromCamera) { if (!freshGps() && pref("gps")) await needGps(5000).catch(() => {}); pos = freshGps() && { lat: gps.lat, lon: gps.lon, accuracy: gps.accuracy, at: gps.at }; }
+  const type = ref?.type || c.ptype || C.PHOTO_TYPES[0], g = C.geometry(c.p); let pos = null;
+  if (fromCamera) { if (!freshGps() && pref("gps")) await needGps(6000).catch(() => {}); pos = freshGps() && { lat: gps.lat, lon: gps.lon, accuracy: gps.accuracy, at: gps.at }; }
   if (pos && g.length) { const d = C.distanceToParcel([pos.lon, pos.lat], g); if (d > Math.max(80, pos.accuracy + 50) && !await confirmBox("Yanlış parselde olabilirsiniz", `Bulunduğunuz yer bu parsele ${C.fmtDist(d)} uzakta. Fotoğraf yine de eklensin mi?`, "Yine de ekle")) return; }
   let n = 0, bad = 0;
   for (const f of files) {
     if ((c.r.saha.photoMeta || []).length >= C.MAX_PHOTOS) { toast(`Bir parsele en çok ${C.MAX_PHOTOS} fotoğraf eklenir.`); break; }
     let b; try { b = await toJpeg(f, 1600, .75); } catch { bad++; continue; }
-    const m = { id: uuid(), type, at: nowIso(), gps: pos || null, heading: null, quality: null, source: fromCamera ? "kamera" : "galeri" }, buf = await b.arrayBuffer();
+    const m = { id: uuid(), type, at: nowIso(), gps: pos || null, heading: null, quality: null, source: fromCamera ? "kamera" : "galeri", ...(ref ? { refId: ref.id } : {}) }, buf = await b.arrayBuffer();
     c.r.saha.photoMeta = [...(c.r.saha.photoMeta || []), m]; c.r.saha.updatedAt = nowIso();
     try { c.dirty = false; await store([c.r], { add: [{ id: m.id, buf, type: "image/jpeg" }] }); n++; }
     catch { c.r.saha.photoMeta = c.r.saha.photoMeta.filter(x => x !== m); toast("Fotoğraf KAYDEDİLEMEDİ."); break; }
   }
-  if (cur === c) { renderPhotos(); renderPlace(); }
+  if (cur === c) { renderPhotos(); renderPlace(); renderOldPhotos(); }
   if (n) toast(`${n} fotoğraf kaydedildi${fromCamera && !pos ? " (güncel konum olmadığı için konumsuz)" : ""}.`); else if (bad) toast("Dosya fotoğraf olarak okunamadı.");
 }
 async function removePhoto(id) {
@@ -446,29 +478,207 @@ async function signature() {
   $$('[data-name="imzaDurumu"]').forEach(b => b.setAttribute("aria-pressed", b.dataset.v === C.str(r.report.imzaDurumu))); renderSign();
 }
 
+/* ---------- dönem, kişi, tarih bulguları ---------- */
+const mask = v => v ? `${"•".repeat(Math.max(0, v.length - 4))}${v.slice(-4)}` : "";
+function roundBox(p, r) {
+  const o = C.previous(r); if (!o || (locked() && !r.rounds.length)) return "";
+  const rep = o.report, again = !locked() && r.saha.roundAt;
+  return `<section class="sec prev"><h2>${again ? "Yeni dönem tespiti" : "Geçen seferden farkı"}</h2><p>${C.dayText(o.day)}: <b>${esc(C.str(rep.tespitSonucu))}</b>${esc([C.str(rep.kullaniciAdi), C.str(rep.kullanimAmaclari), o.area && `${C.fmtArea(o.area)} m²`].filter(Boolean).map(x => ` · ${x}`).join(""))}</p><div id="diff"></div>${again ? `<div class="btns">${C.str(r.report.tespitSonucu) ? "" : '<button class="main" data-act="same">Durum aynı, bilgileri getir</button>'}<button data-act="roundUndo">Vazgeç</button></div><p class="dim">Konum, fotoğraf ve imza bu dönem için yeniden alınır.</p>` : ""}</section>`;
+}
+async function startRound() {
+  if (!await confirmBox("Yeni dönem tespiti başlasın mı?", `${C.dayText(C.tespitDay(cur.r))} tarihli tespit fotoğrafı, konumu ve imzasıyla aynen saklanır. Yeni tespit boş delillerle başlar.${C.isDue(cur.r) ? "" : "\n\nSon tespitin üzerinden henüz bir yıl geçmedi."}`, "Başlat")) return;
+  cur.r = C.newRound(cur.r); cur.base = structuredClone(cur.r); await flush({}); renderRecord(); scrollTo(0, 0);
+}
+async function cancelRound() {
+  const r = cur.r, old = r.rounds.at(-1), drop = C.photoIds({ saha: r.saha }).filter(id => !C.photoIds({ saha: {}, rounds: r.rounds }).includes(id));
+  if (!await confirmBox("Yeni dönemden vazgeçilsin mi?", `Bu dönemde yazdıklarınız${drop.length ? ` ve ${drop.length} fotoğraf` : ""} silinir, ${C.dayText(C.tespitDay(old))} tarihli tespit geri gelir.`, "Vazgeç ve eskiye dön", "danger", "Devam et")) return;
+  const { id, ...o } = old; cur.r = { ...r, ...structuredClone(o), rounds: r.rounds.slice(0, -1) }; cur.r.saha.updatedAt = nowIso(); cur.dirty = false; await store([cur.r], { remove: drop }); cur.base = structuredClone(cur.r); renderRecord();
+}
+function sameAsBefore() { C.carryOver(cur.r); touch(); renderRecord(); toast("Geçen dönemin bilgileri getirildi. Değişeni düzeltin; konum ve fotoğrafı yenileyin.", 5000); }
+/* tarih bulguları */
+const wayback = p => { const c = C.centroid(C.geometry(p)), z = Math.max(15, Math.min(19, Math.round(19.2 - Math.log2(Math.sqrt(C.polygonArea(C.geometry(p))) / 60)))); return `https://livingatlas.arcgis.com/wayback/#mapCenter=${c[0].toFixed(5)}%2C${c[1].toFixed(5)}%2C${z}&mode=explore`; };
+const earth = p => { const c = C.centroid(C.geometry(p)); return `https://earth.google.com/web/@${c[1].toFixed(6)},${c[0].toFixed(6)},0a,${Math.round(Math.max(300, Math.sqrt(C.polygonArea(C.geometry(p))) * 4))}d,35y,0h,0t,0r`; };
+function renderDating() {
+  const box = $("#dating"); if (!box || !cur) return; const { r, p } = cur, all = C.datingOf(r).filter(d => d.src !== "Bu tespit"), b = C.bracket(C.datingOf(r)), start = C.str(r.report.baslangicTarihi), far = start && start < C.addYears(C.dayKey(), -5), T = { var: "var", yok: "yok", belirsiz: "seçilemiyor" };
+  box.innerHTML = `${all.length ? `<ol class="line">${all.map(d => `<li class="${d.state}"><b>${C.dayText(d.date)}</b> ${T[d.state]} <span>${esc([d.src, d.note].filter(Boolean).join(" · "))}${d.photoId ? " · görüntülü" : ""}</span>${d.id && !locked() ? `<button type="button" data-act="delDate" data-id="${esc(d.id)}" aria-label="Bulguyu sil">×</button>` : ""}</li>`).join("")}</ol>` : ""}${b && b.findings > 1 ? `<p class="find"><b>${esc(C.bracketText(b))}.</b></p>` : ""}${far ? '<p class="dim">Ecrimisil tespit tarihinden geriye en çok 5 yıl için istenir.</p>' : ""}${locked() ? "" : `<div class="btns">${C.geometry(p).length ? '<button type="button" data-act="past">Geçmişe bak</button>' : ""}<button type="button" data-act="addDate">Bulgu ekle</button></div>`}`;
+}
+async function openPast() {
+  const v = await ask({ title: "Parselin geçmiş görüntüleri", html: `<p>Eski görüntülere bakın: işgal <b>en son hangi tarihte yok</b>, <b>ilk hangi tarihte var</b>?</p><div class="btns"><a class="btn main" target="_blank" rel="noopener" href="${esc(wayback(cur.p))}">Uydu arşivi (2014'ten beri)</a><a class="btn" target="_blank" rel="noopener" href="${esc(earth(cur.p))}">Google Earth</a></div><p class="dim">Arşivde listedeki tarih yayın tarihidir. <b>Çekim tarihi</b> için haritada parsele dokunun, buraya onu yazın. Google Earth'te saat simgesinden eski tarihe geçilir.</p><p class="dim">İnternet gerekir. Esri veya Google'a yalnız parselin konumu gider, kişi bilgisi gitmez.</p>`, buttons: [["", "Kapat"], ["add", "Gördüğümü ekle", "main"]] });
+  if (v) addDating("Uydu görüntüsü");
+}
+async function addDating(src = "") {
+  const c = cur, O = a => a.map(x => `<option ${x === src ? "selected" : ""}>${x}</option>`).join("");
+  const v = await ask({ title: "O tarihte işgal var mıydı?", html: `<label>Tarih<input type="date" id="dd" max="${C.dayKey()}"></label><label>Kaynak<select id="ds">${O(C.DATE_SOURCES)}</select></label><label>İşgal<select id="dt"><option value="yok">Yok (boş görünüyor)</option><option value="var">Var</option><option value="belirsiz">Seçilemiyor</option></select></label><label>Ne görülüyor?<input id="dn" placeholder="Örn. kuzeyde çit, tek katlı yapı"></label><label>Ekran görüntüsü veya belge fotoğrafı<input type="file" id="df" accept="image/*"></label><p class="bad" id="de"></p>`, buttons: [["", "Vazgeç"], ["1", "Ekle", "main"]], onOpen: d => { const ok = $(".main", d), f = () => { const x = $("#dd", d).value; ok.disabled = !x || x > C.dayKey(); $("#de", d).textContent = x > C.dayKey() ? "İleri tarih olamaz." : ""; }; d.oninput = f; f(); } });
+  const d = $("#dlg"); d.oninput = null; if (!v || cur !== c || locked()) return;
+  const e = { id: uuid(), date: $("#dd", d).value, src: $("#ds", d).value, state: $("#dt", d).value, note: $("#dn", d).value.trim(), at: nowIso() }, f = $("#df", d).files[0], add = [];
+  if (f) { try { e.photoId = uuid(); add.push({ id: e.photoId, buf: await (await toJpeg(f, 1600, .8)).arrayBuffer(), type: "image/jpeg" }); } catch { return toast("Görüntü okunamadı; bulgu eklenmedi."); } }
+  const old = c.r.saha.dating; c.r.saha.dating = [...(old || []), e]; c.r.saha.updatedAt = nowIso(); c.dirty = false;
+  try { await store([c.r], { add }); } catch { c.r.saha.dating = old; } renderDating();
+}
+async function delDating(id) { const r = cur.r, x = r.saha.dating.find(d => d.id === id); if (!await confirmBox("Bulgu silinsin mi?", `${C.dayText(x.date)} · ${x.src}`, "Sil", "danger")) return; r.saha.dating = r.saha.dating.filter(d => d !== x); r.saha.updatedAt = nowIso(); cur.dirty = false; await store([r], { remove: x.photoId && !C.photoIds(r).includes(x.photoId) ? [x.photoId] : [] }); renderDating(); }
+/* kişi kartları */
+const trKey = v => C.upper(v).replace(/\s+/g, " ");
+const cardsOf = id => everyRec().filter(e => e.r.saha?.personId === id && C.occupantIn(e.r.report));
+const savePeople = () => S.kvSet("people", people);
+function renderWho() {
+  const b = $("#who"); if (!b || !cur) return; if (locked()) { b.innerHTML = cur.r.saha.personId && people.some(x => x.id === cur.r.saha.personId) ? `<button type="button" class="link" data-act="person" data-id="${esc(cur.r.saha.personId)}">Kişi kartı</button>` : ""; return; }
+  const x = people.find(q => q.id === cur.r.saha.personId), n = x ? cardsOf(x.id).filter(e => e.r.propertyId !== cur.r.propertyId).length : 0, q = trKey(C.str(cur.r.report.kullaniciAdi)), sug = !x && q.length > 1 ? people.filter(y => !y.unknown && trKey(y.name).includes(q)).slice(0, 3) : [];
+  b.innerHTML = x ? `<p class="pcard"><b>${esc(x.name)}</b>${x.desc ? ` ${esc(x.desc)}` : ""}${n ? ` · ${n} parselde daha` : ""} <button type="button" class="link" data-act="person" data-id="${esc(x.id)}">Kartı aç</button></p>` : `<div class="btns">${people.length ? '<button type="button" data-act="pickWho">Kayıtlı kişiden seç</button>' : ""}<button type="button" data-act="unkWho">Adını vermedi</button></div>${sug.length ? `<p class="lbl">Bu kişi mi?</p><div class="opts">${sug.map(y => `<button type="button" class="opt" data-act="sugWho" data-id="${esc(y.id)}">${esc(y.name)}${y.kimlik ? ` ${mask(y.kimlik)}` : ""}</button>`).join("")}</div>` : ""}`;
+}
+function applyPerson(x) { if (!x || locked()) return; const r = cur.r; r.saha.personId = x.id; r.saha.personDesc = x.desc || ""; r.report.kullaniciAdi = x.name; r.report.kullaniciKimlik = x.kimlik || ""; r.report.kullaniciAdres = x.adres || ""; for (const k of ["kullaniciAdi", "kullaniciKimlik", "kullaniciAdres"]) $(`#v-rec [name=${k}]`).value = r.report[k]; touch(); renderWho(); renderOcc(); renderSign(); }
+async function pickPerson() {
+  const n = id => cardsOf(id).length, L2 = [...people].sort((a, b) => (b.used || "").localeCompare(a.used || ""));
+  const v = await ask({ title: "Kim kullanıyor?", html: `<input id="pq" type="search" placeholder="Ad ara"><div class="pls">${L2.map(x => `<button class="pl" value="${esc(x.id)}" data-k="${esc(trKey(`${x.name} ${x.desc || ""}`))}"><b>${esc(x.name)}${x.desc ? `<br><small>${esc(x.desc)}</small>` : ""}</b><span>${n(x.id)} parsel</span></button>`).join("")}</div>`, buttons: [["", "Kapat"]], onOpen: (d, end) => { $(".pls", d).onclick = e => { const b = e.target.closest(".pl"); if (b) end(b.value); }; $("#pq", d).oninput = e => $$(".pl", d).forEach(b => { b.hidden = !b.dataset.k.includes(trKey(e.target.value)); }); } });
+  const x = people.find(q => q.id === v); if (x) { applyPerson(x); x.used = nowIso(); savePeople(); }
+}
+async function unknownPerson() {
+  const no = Math.max(0, ...people.map(x => x.no || 0)) + 1, v = await ask({ title: `Kimliği belirsiz kişi (Ş-${no})`, text: "Sonradan tanıyabileceğiniz bir tarif yazın. Kimliği öğrenince karttan bir kez düzeltirsiniz, bütün parsellerine işlenir.", html: '<label>Tarif<input id="ud" placeholder="Örn. mavi traktör, muhtarın komşusu"></label>', buttons: [["", "Vazgeç"], ["1", "Kaydet", "main"]] });
+  if (!v || !cur) return; const x = { id: uuid(), no, unknown: true, name: `Kimliği belirsiz (Ş-${no})`, desc: $("#ud").value.trim(), kimlik: "", adres: "", at: nowIso(), used: nowIso() }; people.push(x); await savePeople();
+  cur.r.saha.officeTasks = [...new Set([...(cur.r.saha.officeTasks || []), "TCKN araştır"])]; $('.opt[data-name="task"][data-v="TCKN araştır"]')?.setAttribute("aria-pressed", true); applyPerson(x);
+}
+/** Elle yazılan kişiyi karta bağlar: yalnız kimlik no aynıysa var olan kart kullanılır, ad benzerliği yetmez. */
+async function linkPerson() {
+  if (!cur || locked()) return; const { r } = cur, rep = r.report, name = C.str(rep.kullaniciAdi); if (!name || !C.OCCUPIED.includes(C.str(rep.tespitSonucu))) return;
+  const no = C.str(rep.kullaniciKimlik), ok = C.validTckn(no) || C.validVkn(no); let x = people.find(q => q.id === r.saha.personId);
+  if (!x) { x = ok ? people.find(q => q.kimlik === no) : null; if (!x) { x = { id: uuid(), name, kimlik: no, adres: C.str(rep.kullaniciAdres), desc: "", at: nowIso() }; people.push(x); } r.saha.personId = x.id; touch(); }
+  else if (!x.unknown) { if (!x.kimlik && no) x.kimlik = no; if (!x.adres && C.str(rep.kullaniciAdres)) x.adres = C.str(rep.kullaniciAdres); }
+  x.used = nowIso(); await savePeople();
+}
+async function personCard(id) {
+  const x = people.find(q => q.id === id), L2 = cardsOf(id); if (!x) return; if (cur) await flush().catch(() => {});
+  const area = L2.reduce((a, e) => a + (C.parseNumber(e.r.report.kullanimAlani) || 0), 0);
+  const v = await ask({ title: x.name, html: `<p>${L2.length} parsel${area ? `, toplam ${C.fmtArea(area)} m²` : ""}: ${esc(L2.map(e => `${e.p.mahalle || ""} ${label(e.p)}`).join(", "))}</p><label>Ad soyad<input id="pn" value="${esc(x.unknown ? "" : x.name)}" placeholder="${esc(x.name)}"></label><label>T.C. / Vergi no<input id="pk" inputmode="numeric" maxlength="11" value="${esc(x.kimlik || "")}"></label><label>Adres / iletişim<textarea id="pa" rows="2">${esc(x.adres || "")}</textarea></label><label>Tarif<input id="pd" value="${esc(x.desc || "")}"></label>`, buttons: [["save", "Kaydet", "main"], ["word", "Word dosyası"], ...(x.prev ? [["undo", "Son değişikliği geri al"]] : []), ["", "Kapat"]] });
+  if (v === "word") return outWord(id); if (!v) return;
+  const d = $("#dlg"), next = v === "undo" ? x.prev : { name: $("#pn", d).value.trim() || x.name, kimlik: $("#pk", d).value.trim(), adres: $("#pa", d).value.trim(), desc: $("#pd", d).value.trim() };
+  const prev = { name: x.name, kimlik: x.kimlik, adres: x.adres, desc: x.desc }, change = ["name", "kimlik", "adres"].filter(k => (prev[k] || "") !== (next[k] || ""));
+  if (next.kimlik && !C.validTckn(next.kimlik) && !C.validVkn(next.kimlik) && !await confirmBox("Numara doğrulanamadı", "T.C./Vergi no kurala uymuyor. Yine de kaydedilsin mi?", "Kaydet")) return;
+  if (change.length && L2.length && !await confirmBox(`${L2.length} parsele işlensin mi?`, `${L2.map(e => `${e.p.mahalle || ""} ${label(e.p)}${e.r.status === "completed" ? " (tamamlanmış)" : ""}`).join("\n")}\n\nEski hali her parselin geçmişinde kalır.`, "Hepsine işle")) return;
+  if (change.length) {
+    const by = new Map(); for (const e of L2) { const r = structuredClone(e.r); if (r.status === "completed") C.pushHistory(r, { ...C.snapshot(r, "Kimlik güncellemesi öncesi"), at: r.saha.completedAt }); r.report.kullaniciAdi = next.name; r.report.kullaniciKimlik = next.kimlik || ""; r.report.kullaniciAdres = next.adres || ""; r.saha.updatedAt = nowIso(); if (r.status === "completed") r.saha.correctedAt = r.saha.updatedAt; if (next.kimlik) r.saha.officeTasks = (r.saha.officeTasks || []).filter(t => t !== "TCKN araştır"); if (r.status === "completed") C.pushHistory(r, { ...C.snapshot(r, "Kimlik güncellemesi"), at: r.saha.completedAt }); (by.get(e.pack.id) || by.set(e.pack.id, []).get(e.pack.id)).push(r); }
+    for (const [pk, a] of by) await store(a, undefined, pk);
+  }
+  Object.assign(x, next, { unknown: /^Kimliği belirsiz/.test(next.name), prev: change.length && v !== "undo" ? prev : v === "undo" ? null : x.prev, at: nowIso() }); await savePeople();
+  toast(change.length ? `${L2.length} parsele işlendi.` : "Kart kaydedildi."); if (cur) openRecord(cur.p); if (view === "work") renderWork();
+}
+/* aynı yerden çek */
+const COMPASS = ["kuzey", "kuzeydoğu", "doğu", "güneydoğu", "güney", "güneybatı", "batı", "kuzeybatı"];
+const wayTo = g => { const m = here(); if (!m || !g) return ""; const t = [g.lon, g.lat], d = C.distance(m, t); return d < 8 ? "tam buradasınız" : `${C.fmtDist(d)} ${COMPASS[Math.round(((Math.atan2((t[0] - m[0]) * Math.cos(m[1] * Math.PI / 180), t[1] - m[1]) * 180 / Math.PI + 360) % 360) / 45) % 8]}`; };
+async function renderOldPhotos() {
+  const c = cur, b = $("#oldPhotos"); if (!b || !c) return; const o = c.r.rounds.at(-1); if (!o || locked() || !o.saha.photoMeta?.length) { b.innerHTML = ""; return; }
+  const out = []; for (const m of o.saha.photoMeta) { const x = await S.photo(m.id).catch(() => null); if (!x) continue; const u = URL.createObjectURL(new Blob([x.buf], { type: x.type })), done = (c.r.saha.photoMeta || []).some(q => q.refId === m.id); oldUrls.push(u); out.push(`<figure><img src="${u}" alt="Geçen dönem: ${esc(m.type)}"><figcaption><b>${esc(m.type)}</b><span data-way="${esc(m.id)}">${esc(wayTo(m.gps))}</span></figcaption><button type="button" class="re" data-act="rephoto" data-id="${esc(m.id)}">${done ? "Çekildi" : "Aynı yerden"}</button></figure>`); }
+  if (cur === c) b.innerHTML = `<p class="lbl">Geçen dönemin fotoğrafları. Aynı yerden yeniden çekin:</p><div class="photos old">${out.join("")}</div><p class="lbl">Bu dönem</p>`;
+}
+let oldUrls = [];
+const renderWays = () => { for (const e of $$("[data-way]")) { const m = cur?.r.rounds.at(-1)?.saha.photoMeta.find(x => x.id === e.dataset.way); if (m) e.textContent = wayTo(m.gps); } };
+async function rephoto(id) {
+  const c = cur, m = c.r.rounds.at(-1).saha.photoMeta.find(x => x.id === id), x = await S.photo(id), u = URL.createObjectURL(new Blob([x.buf], { type: x.type })); await flush().catch(() => {});
+  let st; try { st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } } }); } catch { URL.revokeObjectURL(u); c.ref = m; toast("Canlı kamera açılamadı; normal kamera açılıyor.", 4000); $("#camFile").click(); return; }
+  const o = document.createElement("div"); o.id = "cam"; o.innerHTML = `<video autoplay muted playsinline></video><img src="${u}" alt=""><p>${esc(m.type)}${m.gps ? ` · ${esc(wayTo(m.gps))}` : ""}</p><div><label>Eski fotoğraf<input type="range" min="0" max="100" value="45"></label><div class="btns"><button type="button" id="camX">Vazgeç</button><button type="button" class="main" id="camOk">Çek</button></div></div>`; document.body.append(o);
+  const v = $("video", o), im = $("img", o); v.srcObject = st; v.play().catch(() => {}); im.style.opacity = .45; $("input", o).oninput = e => { im.style.opacity = e.target.value / 100; };
+  const end = () => { st.getTracks().forEach(t => t.stop()); o.remove(); URL.revokeObjectURL(u); }; addEventListener("hashchange", end, { once: true });
+  $("#camX", o).onclick = end; $("#camOk", o).onclick = async () => { if (!v.videoWidth) return; const k = document.createElement("canvas"); k.width = v.videoWidth; k.height = v.videoHeight; k.getContext("2d").drawImage(v, 0, 0); const b = await new Promise(r => k.toBlob(r, "image/jpeg", .9)); end(); if (cur === c) await addPhotos([b], true, m); };
+}
+/* ---------- süreler ---------- */
+const dueOf = r => [r, ...(r.rounds || [])].map(x => { const d = C.deadline(x); return d && { ...d, rd: x === r ? "" : x.id, x }; }).filter(Boolean);
+const leftText = d => { const n = C.daysLeft(d); return n < 0 ? `${-n} gün geçti` : n === 0 ? "bugün son gün" : `${n} gün kaldı`; };
+function renderTakip() {
+  const b = $("#takip"); if (!b || !cur) return; const L2 = cur.r.status === "completed" ? dueOf(cur.r) : [], occ = cur.r.status === "completed" && C.OCCUPIED.includes(C.str(cur.r.report.tespitSonucu)), pr = C.period(cur.r);
+  b.innerHTML = occ ? `<section class="sec"><h2>Süreler</h2>${pr ? `<p>Ecrimisil dönemi: <b>${C.dayText(pr.start)} – ${C.dayText(pr.end)}</b>${pr.cut ? " (5 yılla sınırlandı)" : ""}</p>` : ""}${L2.map(d => dueRow(d, cur.p, cur.r, pkg.id, false)).join("") || "<p>Takip kapatıldı.</p>"}<div class="btns">${L2.length ? "" : `<button data-act="takip" data-pk="${esc(pkg.id)}" data-id="${esc(cur.r.propertyId)}" data-rd="">Takibi yeniden aç</button>`}<button data-act="wordRec">Word tutanak taslağı</button></div></section>` : cur.r.status === "completed" ? '<section class="sec"><button class="wide" data-act="wordRec">Word tutanak taslağı</button></section>' : "";
+}
+const dueRow = (d, p, r, pk, name = true) => { const n = C.daysLeft(d.due); return `<button class="due ${!d.wait && n < 0 ? "late" : !d.wait && n <= 3 ? "soon" : ""}" data-act="takip" data-pk="${esc(pk)}" data-id="${esc(r.propertyId)}" data-rd="${esc(d.rd)}"><span>${name ? `<b>${esc([p.mahalle, label(p)].filter(Boolean).join(" "))}</b>` : ""}${d.step}${d.rd ? " (önceki dönem)" : ""}<small>${d.rule}</small></span><span><b>${C.dayText(d.due)}</b>${leftText(d.due)}</span></button>`; };
+async function editTakip(pk, id, rd) {
+  const r = structuredClone(cur && cur.r.propertyId === id && pk === pkg.id ? cur.r : recsBy.get(pk).get(id)), x = rd ? r.rounds.find(q => q.id === rd) : r, t = x.saha.takip || {}, p = packs.find(q => q.id === pk).properties.find(q => q.id === id), f = (k, n) => `<label>${n}<input type="date" id="t-${k}" value="${esc(t[k] || "")}" max="${C.dayKey()}"></label>`;
+  const v = await ask({ title: `${label(p)} süre takibi`, html: `<p>Tespit: <b>${C.dayText(C.tespitDay(x))}</b>, takdir için son gün <b>${C.dayText(C.addDays(C.tespitDay(x), 15))}</b></p>${f("takdir", "Ecrimisil takdir tarihi")}${f("teblig", "İhbarnamenin tebliğ tarihi")}<p class="dim">Süreler Hazine Taşınmazlarının İdaresi Hakkında Yönetmelik 85, 86 ve 87. maddelerine göredir. Son gün tatile rastlarsa ne olacağını program hesaplamaz.</p><p class="bad" id="te"></p>`, buttons: [["save", "Kaydet", "main"], [t.kapali ? "open" : "close", t.kapali ? "Takibi aç" : "Takibi kapat"], ["", "Vazgeç"]], onOpen: d => { const g = () => { const a = $("#t-takdir", d).value, b = $("#t-teblig", d).value, day = C.tespitDay(x), e = a && a < day ? "Takdir tespitten önce olamaz." : b && !a ? "Önce takdir tarihini yazın." : b && b < a ? "Tebliğ takdirden önce olamaz." : ""; $("#te", d).textContent = e; $('button[value="save"]', d).disabled = !!e; }; d.oninput = g; g(); } });
+  const d = $("#dlg"); d.oninput = null; if (!v) return;
+  x.saha.takip = v === "save" ? { takdir: $("#t-takdir", d).value, teblig: $("#t-teblig", d).value, kapali: false } : { ...t, kapali: v === "close" };
+  await store([r], undefined, pk); if (cur && cur.r.propertyId === id) { cur.r = structuredClone(r); renderTakip(); } if (view === "work") renderWork();
+}
+async function outIcs() {
+  const L2 = everyRec().flatMap(e => dueOf(e.r).filter(d => C.daysLeft(d.due) >= 0).map(d => ({ ...d, ...e }))), f = s => s.replace(/[\\;,]/g, "\\$&"), day = d => d.replace(/-/g, ""); if (!L2.length) return toast("Takvime eklenecek süre yok.");
+  const t = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//METS Saha 2//TR", ...L2.flatMap(d => ["BEGIN:VEVENT", `UID:${day(d.due)}-${(d.r.propertyId + d.rd).replace(/[^\w]/g, "")}@mets-saha-2`, `DTSTAMP:${nowIso().replace(/[-:]|\.\d+/g, "")}`, `DTSTART;VALUE=DATE:${day(d.due)}`, `DTEND;VALUE=DATE:${day(C.addDays(d.due, 1))}`, `SUMMARY:${f(`${d.step}: ${d.p.mahalle || ""} ${label(d.p)}`)}`, "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Son gün yaklaşıyor", "TRIGGER:-P2D", "END:VALARM", "END:VEVENT"]), "END:VCALENDAR", ""].join("\r\n");
+  await deliver(`Saha_Sureler_${stamp()}.ics`, new Blob([t], { type: "text/calendar" }), `${L2.length} son gün. Takvime kişi adı yazılmaz, yalnız ada/parsel. `);
+}
+/* ---------- İşler ---------- */
+const placed = () => { const ids = new Set(place().map(p => p.id)); return everyRec().filter(e => e.pack === pkg && ids.has(e.p.id)); };
+function renderWork() {
+  const v = $("#v-work"); if (!pkg) { v.innerHTML = '<header class="files-h"><h1>İşler</h1></header><p class="none">Önce taşınmaz listesi ekleyin.</p>'; return; }
+  const all = everyRec(), due = all.flatMap(e => dueOf(e.r).map(d => ({ ...d, ...e }))).sort((a, b) => !!a.wait - !!b.wait || (a.due < b.due ? -1 : 1)), hot = due.filter(d => !d.wait), gaps = placed().filter(e => C.fieldGaps(e.p, e.r).length).length;
+  const office = all.map(e => ({ ...e, t: [...(e.r.saha.officeTasks || []), ...(e.r.status === "completed" && C.rightsIssues(e.r).length ? [`Büroda incele: ${C.rightsIssues(e.r).join(", ")}`] : [])] })).filter(e => e.t.length), g = new Map(); for (const e of office) for (const t of e.t) (g.get(t) || g.set(t, []).get(t)).push(e);
+  const folk = people.map(x => ({ x, L: cardsOf(x.id) })).filter(q => q.L.length).sort((a, b) => b.L.length - a.L.length || a.x.name.localeCompare(b.x.name, "tr"));
+  const rec = e => `<button class="link" data-act="openRec" data-pk="${esc(e.pack.id)}" data-id="${esc(e.p.id)}">${esc([e.p.mahalle, label(e.p)].filter(Boolean).join(" "))}</button>`;
+  v.innerHTML = `<header class="files-h"><h1>İşler</h1></header>
+  <section class="sec"><h2>Köyden çıkarken</h2><p>${esc(placeText())}: ${gaps ? `${gaps} parselde yalnız yerinde tamamlanabilecek eksik var.` : "yerinde tamamlanacak eksik görünmüyor."}</p><button class="main wide" data-act="leave">Köyden çıkıyorum</button></section>
+  <section class="sec"><h2>Süreler</h2>${due.length ? `${due.slice(0, 40).map(d => dueRow(d, d.p, d.r, d.pack.id)).join("")}${due.length > 40 ? `<p class="dim">ve ${due.length - 40} kayıt daha</p>` : ""}<button class="link" data-act="ics">iPhone takvimine aktar</button>` : "<p>Takip edilen süre yok. İşgalli bir tespit tamamlanınca 15 günlük takdir süresi burada başlar.</p>"}</section>
+  <section class="sec"><h2>Büroda yapılacaklar</h2>${g.size ? [...g].map(([t, L2]) => `<details><summary>${esc(t)} (${L2.length})</summary><p>${L2.map(rec).join("")}</p></details>`).join("") : "<p>Bekleyen büro işi yok.</p>"}</section>
+  <section class="sec"><h2>Kullananlar</h2>${folk.length ? folk.map(({ x, L: L2 }) => `<button class="due" data-act="person" data-id="${esc(x.id)}"><span><b>${esc(x.name)}</b>${esc(x.desc || mask(x.kimlik) || "Kimlik no yok")}</span><span><b>${L2.length} parsel</b></span></button>`).join("") : "<p>Tespitlerde yazdığınız kişiler burada toplanır.</p>"}</section>`;
+}
+async function leaveVillage() {
+  if (!freshGps()) await needGps(4000).catch(() => {}); const m = here(), P = place(), L2 = placed().map(e => ({ ...e, g: C.fieldGaps(e.p, e.r), d: m && C.geometry(e.p).length ? C.distanceToParcel(m, C.geometry(e.p)) : null })).filter(e => e.g.length).sort((a, b) => b.g[0][0] - a.g[0][0]), top = L2.slice(0, 5).sort((a, b) => (a.d ?? 1e9) - (b.d ?? 1e9)), todo = P.filter(p => C.stateOf(recOf(p)) === "todo").length, due = P.filter(p => C.isDue(recOf(p))).length;
+  await ask({ title: L2.length ? "Çıkmadan önce" : "Çıkabilirsiniz", html: `<p class="dim">${esc(placeText())}</p>${L2.length ? `<div class="pls">${top.map(e => `<button class="pl" data-act="openRec" data-pk="${esc(e.pack.id)}" data-id="${esc(e.p.id)}"><b>${esc(label(e.p))}<br><small class="bad">${esc(e.g.slice(0, 3).map(x => x[1]).join(", "))}</small></b><span>${e.d === 0 ? "burada" : C.fmtDist(e.d ?? NaN)}</span></button>`).join("")}</div>${L2.length > 5 ? `<p>ve ${L2.length - 5} parselde daha eksik var.</p>` : ""}` : '<p class="good"><b>Başladığınız tespitlerde yerinde tamamlanacak eksik yok.</b></p>'}${todo ? `<p>${todo} parsele hiç bakılmadı.</p>` : ""}${due ? `<p>${due} parselin son tespiti bir yılı geçti.</p>` : ""}<p class="dim">T.C. no, adres ve tarih dayanağı gibi eksikler büroda tamamlanabilir.</p>`, buttons: [["", "Kapat"]] });
+}
+/* ---------- Word tutanak taslağı ---------- */
+async function sketch(p, r) {
+  const g = C.geometry(p); if (!g.length) return null; const W = 1200, H = 800, cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d"), k = Math.cos(g[0][1] * Math.PI / 180), ph = (r.saha.photoMeta || []).filter(m => m.gps), T = q => [q[0] * k, -q[1]], near = ph.filter(m => C.distanceToParcel([m.gps.lon, m.gps.lat], g) < 150), all = [...g, ...near.map(m => [m.gps.lon, m.gps.lat])].map(T), x0 = Math.min(...all.map(q => q[0])), y0 = Math.min(...all.map(q => q[1])), w = Math.max(...all.map(q => q[0])) - x0, h = Math.max(...all.map(q => q[1])) - y0, z = Math.min((W - 160) / (w || 1e-9), (H - 190) / (h || 1e-9)), F = q => { const [a, b] = T(q); return [(W - w * z) / 2 + (a - x0) * z, (H - 50 - h * z) / 2 + (b - y0) * z]; };
+  const poly = (pts, fill, line, lw) => { x.beginPath(); pts.forEach((q, i) => x[i ? "lineTo" : "moveTo"](...F(q))); x.closePath(); x.fillStyle = fill; x.fill(); x.strokeStyle = line; x.lineWidth = lw; x.stroke(); };
+  x.fillStyle = "#fff"; x.fillRect(0, 0, W, H); poly(g, "#f4efd9", "#12303b", 5); const o = C.drawing(r); if (o.length > 2) poly(o, "#f3b8b3", "#b3261e", 4);
+  x.textAlign = "center"; x.textBaseline = "middle"; near.forEach(m => { const q = F([m.gps.lon, m.gps.lat]); x.beginPath(); x.arc(...q, 17, 0, 7); x.fillStyle = "#0b5cab"; x.fill(); x.fillStyle = "#fff"; x.font = "bold 21px sans-serif"; x.fillText(r.saha.photoMeta.indexOf(m) + 1, ...q); });
+  const m1 = z / k / (C.distance([g[0][0], g[0][1]], [g[0][0] + .001, g[0][1]]) / .001) * k, nice = [5, 10, 20, 50, 100, 200, 500, 1000].filter(n => n * m1 < 320).at(-1) || 5; x.strokeStyle = x.fillStyle = "#12303b"; x.lineWidth = 4; x.beginPath(); x.moveTo(60, H - 40); x.lineTo(60 + nice * m1, H - 40); x.stroke(); x.font = "24px sans-serif"; x.textAlign = "left"; x.fillText(`${nice} m (yaklaşık)`, 70 + nice * m1, H - 40); x.textAlign = "center"; x.fillText("K", W - 60, 34); x.beginPath(); x.moveTo(W - 60, 50); x.lineTo(W - 74, 92); x.lineTo(W - 46, 92); x.fill();
+  const b = await new Promise(ok => cv.toBlob(ok, "image/png")); return { data: new Uint8Array(await b.arrayBuffer()), ext: "png", w: W, h: H, maxH: 9 };
+}
+async function docImage(id, caption) { const x = await readPhoto({ id }); if (!x) return null; const b = await toJpeg(x, 1000, .72), u = URL.createObjectURL(b), im = new Image(); im.src = u; await im.decode(); const o = { data: new Uint8Array(await b.arrayBuffer()), ext: "jpg", w: im.naturalWidth, h: im.naturalHeight, maxH: 8.5, caption }; URL.revokeObjectURL(u); return o; }
+async function buildDoc(items, person) {
+  const EMPTY = "(BOŞ – TAMAMLANACAK)", V = v => C.str(v) ? C.str(v) : { t: EMPTY, color: "B3261E", b: true }, B = [], at = new Date();
+  B.push({ p: "TASLAK", b: true, center: true, color: "B3261E" }, { p: person ? "FUZULİ ŞAGİL DOSYASI" : "TAŞINMAZ TESPİT BİLGİLERİ", b: true, center: true, size: 15 }, { p: "Saha kayıtlarından hazırlanmıştır. Resmî Taşınmaz Tespit Tutanağı (Ek-8) formu yerine geçmez; bilgiler kontrol edilip forma aktarılmalıdır.", center: true, size: 9 });
+  if (person) {
+    B.push({ labels: true, widths: [1, 2.4], table: [["Adı soyadı / unvanı", V(person.unknown ? "" : person.name)], ["T.C. / Vergi no", V(person.kimlik)], ["Adres / iletişim", V(person.adres)], ...(person.desc ? [["Tarif", person.desc]] : [])] });
+    const tot = items.reduce((a, e) => a + (C.parseNumber(e.r.report.kullanimAlani) || 0), 0);
+    B.push({ h: "Kullandığı taşınmazlar", level: 2 }, { head: true, widths: [1.5, 1, 1.1, 1.1, 1.2, 1.9], table: [["Mahalle", "Ada/Parsel", "Yüzölçümü (m²)", "Kullanılan (m²)", "Amaç", "Ecrimisil dönemi"], ...items.map(({ p, r }) => { const d = C.period(r); return [p.mahalle, label(p), p.yuzolcumu, V(r.report.kullanimAlani), V(r.report.kullanimAmaclari), d ? `${C.dayText(d.start)} – ${C.dayText(d.end)}${d.cut ? " (5 yıl sınırı)" : ""}` : { t: "Başlangıç veya tespit tarihi yok", color: "B3261E" }]; }), ["Toplam", "", "", { t: C.fmtArea(tot), b: true }, "", ""]] });
+  }
+  for (const [n, { p, r }] of items.entries()) {
+    const s = r.saha, rep = r.report, occ = C.OCCUPIED.includes(C.str(rep.tespitSonucu)), q = s.rights || {}, b = C.bracket(C.datingOf(r)), o = C.previous(r), c = C.changes(r), pr = C.period(r), v = C.validate(p, r, (s.photoMeta || []).length);
+    B.push({ h: `${[p.mahalle, p.ilce].filter(Boolean).join(", ")} – ${p.ada || "—"} ada ${p.parsel || "—"} parsel`, level: 1, breakBefore: !!person || n > 0 });
+    if (r.status !== "completed") B.push({ p: "Bu tespit henüz tamamlanmadı (taslak kayıt).", b: true, color: "B3261E" });
+    B.push({ labels: true, widths: [1, 2.4], table: [["Taşınmaz", [p.il, p.ilce, p.mahalle].filter(Boolean).join(" / ")], ["Yüzölçümü / cinsi", [p.yuzolcumu && `${p.yuzolcumu} m²`, p.cinsi].filter(Boolean).join(" · ")], ["Taşınmaz no", p.tasinmazNo || p.zeminId || "—"], ["Tespit tarihi", s.completedAt ? C.fmtDate(s.completedAt) : V("")], ["Tespit sonucu", V(rep.tespitSonucu)],
+      ...(occ ? [["İşgalci", V(rep.kullaniciAdi)], ...(person ? [] : [["T.C. / Vergi no", V(rep.kullaniciKimlik)], ["Adres / iletişim", V(rep.kullaniciAdres)]]), ["Kullanım amacı", V(rep.kullanimAmaclari)], ["İşgale konu alan (m²)", C.str(rep.kullanimAlani) ? `${C.str(rep.kullanimAlani)}${s.occupationAreaM2 ? ` (telefonda çizilen yaklaşık alan ${C.fmtArea(s.occupationAreaM2)} m²)` : ""}` : V("")], ["İşgal başlangıcı", C.dayText(C.str(rep.baslangicTarihi)) || V("")], ["Tarihin dayanağı", V(s.startBasis)], ...(b && b.findings > 1 ? [["Bulgulara göre", C.bracketText(b)]] : []), ...(pr ? [["Ecrimisil dönemi", `${C.dayText(pr.start)} – ${C.dayText(pr.end)}${pr.cut ? " (Yönetmelik 85/1: en çok 5 yıl)" : ""}`]] : []), ["Kullananın beyanı", [...(s.claims || []), s.statement].filter(Boolean).join(". ") || "—"], ["Sözleşme / izin / tahsis", V(q.contract)], ["Payı var mı", V(q.share)], ["Üzerindeki yapı", V(q.building)], ["Takdirde yararlanılacak bilgi", V(s.takdirBilgi)]] : []),
+      ["Açıklama", C.str(rep.aciklama) || "—"], ["İmza durumu", V(rep.imzaDurumu)], ["Konum", s.gps ? `${s.gps.lat.toFixed(6)}, ${s.gps.lon.toFixed(6)} (±${Math.round(s.gps.accuracy || 0)} m)` : "—"]] });
+    const ri = C.rightsIssues(r); if (ri.length) B.push({ p: `İHBARNAMEDEN ÖNCE İNCELENMELİ: ${ri.join(", ")}.`, b: true, color: "B3261E" });
+    if (o && c) B.push({ p: `Önceki tespit ${C.dayText(o.day)}: ${c.list.length ? c.list.join("; ") : "değişiklik yok"}.` });
+    const bad = [...v.errors, ...v.warnings]; if (bad.length) B.push({ p: `Kontrol edilecekler: ${bad.join("; ")}.`, color: "80520A", size: 10 });
+    const D = C.datingOf(r).filter(d => d.src !== "Bu tespit"); if (occ && D.length) B.push({ h: "Tarih bulguları", level: 2 }, { head: true, widths: [1, .8, 1.5, 2.5], table: [["Tarih", "İşgal", "Kaynak", "Not"], ...D.map(d => [C.dayText(d.date), { var: "Var", yok: "Yok", belirsiz: "Seçilemiyor" }[d.state], d.src, d.note || ""])] });
+    const k = await sketch(p, r); if (k) B.push({ h: "Kroki", level: 2 }, { cols: 1, images: [{ ...k, caption: "Yaklaşıktır, kadastro ölçümü yerine geçmez. Kırmızı: kullanılan alan. Mavi numaralar: fotoğrafların çekildiği yer." }] });
+    const im = []; for (const [i, m] of (s.photoMeta || []).entries()) { const w = r.rounds?.at(-1)?.saha.photoMeta?.find(y => y.id === m.refId); if (w) im.push(await docImage(w.id, `ÖNCE · ${w.type} · ${C.fmtDate(w.at)}`)); im.push(await docImage(m.id, `${w ? "SONRA" : i + 1} · ${m.type} · ${C.fmtDate(m.at)}${m.gps ? ` · ${m.gps.lat.toFixed(5)}, ${m.gps.lon.toFixed(5)}` : " · konumsuz"}`)); }
+    for (const d of s.dating || []) if (d.photoId) im.push(await docImage(d.photoId, `${d.src} · ${C.dayText(d.date)} · işgal ${d.state}`));
+    if (im.filter(Boolean).length) B.push({ h: "Fotoğraflar", level: 2 }, { cols: 2, images: im.filter(Boolean) });
+    if (r.signature?.startsWith("data:image/png")) B.push({ h: "Kullananın telefonda attığı imza", level: 2 }, { cols: 2, images: [{ data: new Uint8Array(await unData(r.signature).arrayBuffer()), ext: "png", w: 1000, h: 560, maxH: 3.5, caption: `${s.signedAt ? C.fmtDate(s.signedAt) : ""} · güvenli elektronik imza değildir${s.signedText && s.signedText !== C.signText(r) ? " · İMZADAN SONRA BİLGİLER DEĞİŞTİ" : ""}` }] });
+  }
+  return new Blob([writeDocx(B, `METS Saha 2 taslağı · ${C.fmtDate(at.toISOString())}`)], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+}
+async function outWord(id) { const x = people.find(q => q.id === id), L2 = cardsOf(id).sort((a, b) => byNo(a.p, b.p)); if (!L2.length) return toast("Bu kişiye bağlı tespit yok."); const b = await busy("Word dosyası hazırlanıyor…", () => buildDoc(L2, x)); await deliver(`Dosya_${safe(x.name)}_${stamp()}.docx`, b, `${L2.length} parsel. Taslaktır; kırmızı yerleri tamamlayın. `); }
+async function outWordRecord() { await flush().catch(() => {}); const { p, r } = cur, b = await busy("Word dosyası hazırlanıyor…", () => buildDoc([{ p, r }])); await deliver(`Tespit_${safe(`${p.mahalle || ""}_${p.ada || 0}_${p.parsel}`)}_${stamp()}.docx`, b, "Taslaktır; kırmızı yerleri tamamlayın. "); }
+
 /* ---------- Dosyalar ---------- */
 async function renderFiles() {
-  const all = [...recs.values()], un = all.filter(C.isUnexported).length, t = all.filter(C.touched).length, b = await S.kvGet("backupAt").catch(() => ""), last = all.reduce((a, r) => (r.saha?.updatedAt || "") > a ? r.saha.updatedAt : a, ""), kmlNo = pkg ? pkg.properties.filter(p => !C.geometry(p).length) : [];
+  const all = [...recs.values()], un = all.filter(C.isUnexported).length, um = all.filter(C.isUnsent).length, other = everyRec().filter(e => e.pack !== pkg && C.isUnexported(e.r)).length, t = all.filter(C.touched).length, b = await S.kvGet("backupAt").catch(() => ""), keep = await navigator.storage?.persisted?.().catch(() => null), last = everyRec().map(e => e.r).reduce((a, r) => (r.saha?.updatedAt || "") > a ? r.saha.updatedAt : a, ""), kmlNo = pkg ? pkg.properties.filter(p => !C.geometry(p).length) : [];
   const est = await navigator.storage?.estimate?.().catch(() => null), kr = pkg ? pkg.properties.filter(C.kmlNeedsReview) : [];
   $("#v-files").innerHTML = `<header class="files-h"><h1>Dosyalar</h1></header>
   <section class="sec"><h2>Telefona ekle</h2><p>METS saha paketi, Excel taşınmaz listesi, KML veya yedek. Türünü program anlar.</p><button class="main wide" data-act="add">Dosya ekle</button><button class="link" data-act="template">Boş Excel şablonunu indir</button></section>
-  ${pkg ? `<section class="sec"><h2>Sonuçları al</h2><p class="${un ? "bad" : "good"}">${un ? `${un} tespit henüz bilgisayara aktarılmadı.` : t ? "Bütün tespitler aktarıldı." : "Henüz tespit yok."}</p><div class="stack">${pkg.kind === "mets" ? `<button data-act="outMets" ${t || C.kmlUpdates(pkg).length ? "" : "disabled"}><b>METS sonuç dosyası</b><span>Masaüstü METS'e yüklemek için</span></button>` : ""}<button data-act="outXlsx"><b>Excel listesi</b><span>${pkg.properties.length} taşınmaz, tespit bilgileriyle</span></button><button data-act="outZip" ${t ? "" : "disabled"}><b>Excel ve fotoğraflar</b><span>ZIP içinde, parsel adlarıyla</span></button></div></section>
+  ${pkg ? `<section class="sec"><h2>Sonuçları al</h2><p class="${un ? "bad" : "good"}">${un ? `${un} tespit fotoğraflarıyla birlikte henüz dışarı alınmadı.` : t ? "Bütün tespitler aktarıldı." : "Bu listede henüz tespit yok."}${pkg.kind === "mets" && um && um !== un ? ` ${um} tespit METS dosyasına girmedi.` : ""}</p>${other ? `<p class="bad">Diğer listelerde ${other} aktarılmamış tespit var.</p>` : ""}<div class="stack">${pkg.kind === "mets" ? `<button data-act="outMets" ${t || C.kmlUpdates(pkg).length ? "" : "disabled"}><b>METS sonuç dosyası</b><span>Masaüstü METS'e yüklemek için</span></button>` : ""}<button data-act="outXlsx"><b>Excel listesi</b><span>Fotoğrafsız liste; “aktarıldı” sayılmaz</span></button><button data-act="outZip" ${t ? "" : "disabled"}><b>Excel ve fotoğraflar</b><span>ZIP içinde, parsel adlarıyla</span></button></div></section>
   <section class="sec"><h2>Yedek</h2><p class="${t && (!b || last > b) ? "bad" : ""}">${b ? `Son yedek: ${C.fmtDate(b)}${last > b ? ". Sonrasında yeni kayıt var." : ""}` : t ? "Henüz yedek alınmadı." : "Kayıt oluşunca buradan yedekleyin."}</p><button class="wide" data-act="backup">Yedek al</button></section>
   <section class="sec"><h2>Parsel sınırları (KML)</h2><p>${kmlNo.length ? `${kmlNo.length} taşınmazın sınırı yok.` : "Bütün taşınmazların sınırı var."}${kr.length ? ` ${kr.length} sınır kontrol bekliyor.` : ""}</p>${kmlNo.length || kr.length ? `<button class="link" data-act="kmlList">Listeyi gör</button>` : ""} <a class="link" href="https://parselsorgu.tkgm.gov.tr/" target="_blank" rel="noopener">TKGM Parsel Sorgu</a></section>` : ""}
   ${packs.length ? `<section class="sec"><h2>Telefondaki listeler</h2>${packs.map(x => `<div class="pk"><div><b>${esc(x.name)}</b><span>${x.properties.length} taşınmaz · ${C.fmtDate(x.loadedAt, false)} yüklendi</span></div>${x === pkg ? "<em>Açık</em>" : `<button data-act="usePk" data-id="${esc(x.id)}">Aç</button>`}<button data-act="delPk" data-id="${esc(x.id)}" aria-label="${esc(x.name)} listesini sil">Sil</button></div>`).join("")}</section>` : ""}
-  <p class="foot">METS Saha ${C.VERSION}${est?.usage ? ` · ${Math.max(1, Math.round(est.usage / 1048576))} MB kullanılıyor` : ""}<br>Veriler yalnız bu telefonda durur.</p>`;
+  <p class="foot">METS Saha ${C.VERSION}${est?.usage ? ` · ${Math.max(1, Math.round(est.usage / 1048576))} MB kullanılıyor` : ""}<br>${keep ? "Telefon bu kayıtları korumaya aldı." : keep === false ? "Telefon kalıcı koruma vermedi; sık yedek alın." : ""} Simge silinirse kayıtlar da silinir.</p>`;
 }
 const PROBLEM = list => list.length ? `<details ${list.length < 6 ? "open" : ""}><summary>${list.length} satırda sorun var</summary><ul>${list.slice(0, 50).map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>` : "";
 async function addFiles(files) {
   const kml = []; let other = 0;
   for (const f of files) {
-    const buf = await f.arrayBuffer(), u8 = new Uint8Array(buf, 0, Math.min(4, buf.byteLength)), zip = u8[0] === 0x50 && u8[1] === 0x4B, n = f.name.toLowerCase();
+    const u8 = new Uint8Array(await f.slice(0, 4).arrayBuffer()), zip = u8[0] === 0x50 && u8[1] === 0x4B, n = f.name.toLowerCase();
     try {
-      if (zip && n.endsWith(".kmz")) { const z = unzipSync(new Uint8Array(buf), { filter: x => /\.kml$/i.test(x.name) }); for (const k in z) kml.push([f.name, strFromU8(z[k])]); }
-      else if (zip) { let y; try { y = unzipSync(new Uint8Array(buf), { filter: x => x.name === "yedek.json" }); } catch { throw Error("Dosya bozuk veya eksik inmiş."); } y["yedek.json"] ? await restoreZip(buf, JSON.parse(strFromU8(y["yedek.json"]))) : await addExcel(f.name, buf); other++; }
-      else if (u8[0] === 0xD0 && u8[1] === 0xCF) await addExcel(f.name, buf);
+      if (zip && n.endsWith(".kmz")) { const z = unzipSync(new Uint8Array(await f.arrayBuffer()), { filter: x => /\.kml$/i.test(x.name) }); for (const k in z) kml.push([f.name, strFromU8(z[k])]); }
+      else if (zip) { const z = await openZip(f); z.has("yedek.json") ? await restoreZip(z) : await addExcel(f.name, await f.arrayBuffer()); other++; }
+      else if (u8[0] === 0xD0 && u8[1] === 0xCF) await addExcel(f.name, await f.arrayBuffer());
       else {
-        const t = new TextDecoder().decode(buf).replace(/^\ufeff/, "").trim();
+        const t = new TextDecoder().decode(await f.arrayBuffer()).replace(/^\ufeff/, "").trim();
         if (t.startsWith("<")) kml.push([f.name, t]);
         else { let x; try { x = JSON.parse(t); } catch { throw Error("Bu dosya tanınmadı. METS paketi, Excel (.xlsx), KML veya yedek seçin."); } other++;
           if (x.app === "METS_SAHA_CIHAZ_YEDEGI") await restoreOld(x); else await addPackage(C.readPackage(x)); }
@@ -479,12 +689,16 @@ async function addFiles(files) {
   if (view === "files") renderFiles();
 }
 async function addPackage(next) {
-  const old = packs.find(x => x.id === next.id);
+  let old = packs.find(x => x.id === next.id || (x.exportId && x.exportId === next.id)), go1 = false;
+  if (!old) { // aynı taşınmazlar başka listede varsa iş bölünmesin
+    const best = packs.map(x => ({ x, n: C.matchLists(x.properties, next.properties).size })).sort((a, b) => b.n - a.n)[0];
+    if (best?.n) { const v = await ask({ title: "Bu taşınmazlar telefonda var", text: `${next.properties.length} taşınmazın ${best.n} tanesi “${best.x.name}” listesinde bulunuyor.\n\nGüncellerseniz tespitler, notlar ve KML'ler korunur, yeni taşınmazlar eklenir.`, buttons: [["upd", "Var olan listeyi güncelle", "main"], ["sep", "Ayrı liste olarak ekle"], ["", "Vazgeç"]] }); if (!v) return; if (v === "upd") { old = best.x; go1 = true; } }
+  }
   if (old) {
-    if (!await confirmBox("Bu liste telefonda var", `“${old.name}” güncellensin mi? Yaptığınız tespitler ve telefonda eklediğiniz KML'ler korunur.`, "Güncelle")) return;
-    const m = C.mergePackage(old, next), rr = await S.records(old.id), keep = m.dropped.filter(p => C.touched(rr.get(p.id))); m.properties.push(...keep); delete m.dropped;
-    await S.putPackage(m); packs[packs.indexOf(old)] = m; await usePackage(m.id); toast(`Liste güncellendi: ${m.properties.length} taşınmaz.${keep.length ? ` Yeni pakette olmayan ${keep.length} tespitli taşınmaz korundu.` : ""}`, 5000);
-  } else { const age = Math.floor((Date.now() - Date.parse(next.createdAt)) / 864e5); await S.putPackage(next); packs.push(next); await usePackage(next.id); toast(`${next.properties.length} taşınmaz eklendi.${age > 30 ? ` Paket ${age} günlük; güncelliğini kontrol edin.` : ""}`, 5000); }
+    if (!go1 && !await confirmBox("Bu liste telefonda var", `“${old.name}” güncellensin mi? Yaptığınız tespitler ve telefonda eklediğiniz KML'ler korunur.`, "Güncelle")) return;
+    const m = C.mergePackage(old, next), rr = recsBy.get(old.id) || new Map(), keep = m.dropped.filter(p => C.touched(rr.get(p.id))), gone = m.dropped.length - keep.length; m.properties.push(...keep); delete m.dropped;
+    await S.putPackage(m); packs[packs.indexOf(old)] = m; await usePackage(m.id); toast(`Liste güncellendi: ${m.properties.length} taşınmaz.${keep.length ? ` Yeni listede olmayan ${keep.length} tespitli taşınmaz korundu.` : ""}${gone ? ` Tespiti olmayan ${gone} taşınmaz çıktı.` : ""}`, 6000);
+  } else { while (packs.some(x => x.name === next.name)) next.name += " (2)"; const age = Math.floor((Date.now() - Date.parse(next.createdAt)) / 864e5); await S.putPackage(next); packs.push(next); await usePackage(next.id); toast(`${next.properties.length} taşınmaz eklendi.${age > 30 ? ` Paket ${age} günlük; güncelliğini kontrol edin.` : ""}`, 5000); }
   go("#/liste");
 }
 async function addExcel(name, buf) {
@@ -530,22 +744,28 @@ async function deliver(name, blob, note = "") {
 }
 const stamp = () => { const d = new Date(); return `${C.dayKey(d)}_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}`; };
 const safe = s => String(s || "").normalize("NFC").replace(/[^\p{L}\p{N}_-]+/gu, "_").replace(/^_+|_+$/g, "").slice(0, 60) || "liste";
-async function markExported(list, at) { const L2 = list.map(r => { const c = structuredClone(r); c.saha.lastExportedAt = at; return c; }); for (let i = 0; i < L2.length; i += 200) await store(L2.slice(i, i + 200)); }
+async function markExported(list, at, field = "lastExportedAt") { const L2 = list.map(r => { const c = structuredClone(r); c.saha[field] = at; return c; }); for (let i = 0; i < L2.length; i += 200) await store(L2.slice(i, i + 200)); }
 async function busy(text, work) { const d = $("#dlg"); if (d.open) d.close(); d.innerHTML = `<h2>${esc(text)}</h2><p class="dim">Bu ekranı kapatmayın.</p>`; d.oncancel = e => e.preventDefault(); d.showModal(); await new Promise(r => setTimeout(r, 30)); try { return await work(); } finally { d.oncancel = null; if (d.open) d.close(); } }
 const readPhoto = async m => { const x = m.id ? await S.photo(m.id) : null; return x ? new Blob([x.buf], { type: x.type }) : null; };
 async function outMets() {
-  const at = nowIso(), list = [...recs.values()].filter(C.touched); let lost = 0;
+  const at = nowIso(), all = [...recs.values()].filter(C.touched), fresh = all.filter(C.isUnsent); let list = all, lost = 0;
+  if (fresh.length && fresh.length < all.length) { const v = await ask({ title: "Hangi tespitler?", text: "Daha önce METS dosyasına giren tespitler var.", buttons: [["new", `Yalnız yeniler (${fresh.length})`, "main"], ["all", `Hepsi (${all.length})`]] }); if (!v) return; if (v === "new") list = fresh; }
   const blob = await busy("Sonuç dosyası hazırlanıyor…", async () => {
-    const { app, ...head } = { app: 0, packageId: pkg.id, exportedAt: at, pwaVersion: C.VERSION }, parts = [`{"app":"METS_SAHA_SONUCLARI","schemaVersion":4,${JSON.stringify(head).slice(1, -1)},"results":[`];
-    for (const [i, r] of list.entries()) { const ph = []; const c = structuredClone(r); c.saha.photoMeta = []; for (const m of r.saha.photoMeta || []) { const b = await readPhoto(m); if (b) { ph.push(await dataUrl(b)); c.saha.photoMeta.push(m); } else lost++; } parts.push(new Blob([(i ? "," : "") + JSON.stringify(C.exportRecord(c, ph))])); }
+    const { app, ...head } = { app: 0, packageId: pkg.exportId || pkg.id, exportedAt: at, pwaVersion: C.VERSION }, parts = [`{"app":"METS_SAHA_SONUCLARI","schemaVersion":4,${JSON.stringify(head).slice(1, -1)},"results":[`];
+    for (const [i, r] of list.entries()) { const ph = []; const c = structuredClone(r); c.saha.photoMeta = []; for (const m of r.saha.photoMeta || []) { const b = await readPhoto(m); if (b) { ph.push(await dataUrl(b)); c.saha.photoMeta.push(m); } else lost++; } parts.push(new Blob([(i ? "," : "") + JSON.stringify(C.exportRecord(c, ph, pkg.properties.find(p => p.id === r.propertyId)))])); }
     parts.push(`],"kmlUpdates":${JSON.stringify(C.kmlUpdates(pkg))}}`); return new Blob(parts, { type: "application/json" });
   });
   if (await deliver(`METS_Saha_Sonuclari_${stamp()}.json`, blob, `${list.length} tespit.${lost ? ` ${lost} fotoğraf okunamadı!` : ""} `)) { await markExported(list, at); toast(`${list.length} tespit aktarıldı olarak işaretlendi.`); renderFiles(); }
 }
-const COLS = [["İl", 10], ["İlçe", 14], ["Mahalle", 18], ["Ada", 8], ["Parsel", 8], ["Yüzölçümü (m²)", 14], ["Cinsi", 20], ["Taşınmaz No", 14], ["Durum", 14], ["Tespit Tarihi", 16], ["Tespit Sonucu", 20], ["Kullanım Amacı", 14], ["Kullanım Alanı (m²)", 14], ["Çizilen Alan (m²)", 14], ["Kullanım Başlangıcı", 14], ["Kullanıcı / Şagil", 24], ["T.C. / VKN", 14], ["Adres / İletişim", 28], ["Açıklama", 40], ["İmza Durumu", 18], ["Tekrar Gitme Nedeni", 20], ["Büroda Yapılacaklar", 26], ["Saha Notu", 26], ["Enlem", 11], ["Boylam", 11], ["GPS Hassasiyeti (m)", 12], ["Fotoğraf", 9]].map(([title, width]) => ({ title, width }));
+const COLS = [["İl", 10], ["İlçe", 14], ["Mahalle", 18], ["Ada", 8], ["Parsel", 8], ["Yüzölçümü (m²)", 14], ["Cinsi", 20], ["Taşınmaz No", 14], ["Durum", 14], ["Tespit Tarihi", 16], ["Tespit Sonucu", 20], ["Kullanım Amacı", 14], ["Kullanım Alanı (m²)", 14], ["Çizilen Alan (m²)", 14], ["Kullanım Başlangıcı", 14], ["Kullanıcı / Şagil", 24], ["T.C. / VKN", 14], ["Adres / İletişim", 28], ["Açıklama", 40], ["İmza Durumu", 18], ["Tekrar Gitme Nedeni", 20], ["Büroda Yapılacaklar", 26], ["Saha Notu", 26], ["Enlem", 11], ["Boylam", 11], ["GPS Hassasiyeti (m)", 12], ["Fotoğraf", 9], ["Başlangıç Dayanağı", 18], ["İşgal Aralığı (bulgular)", 34], ["Kullananın Beyanı", 30], ["Sözleşme / İzin", 12], ["Payı Var mı", 12], ["Yapı Kimin", 16], ["Ecrimisil Bilgisi", 28], ["Önceki Tespit", 13], ["Önceki Sonuç", 18], ["Önceki Kullanan", 22], ["Önceki Alan (m²)", 13], ["Alan Değişimi (%)", 12], ["Tespit Yöntemi", 14], ["Sıradaki Süre", 22], ["Son Gün", 13]].map(([title, width]) => ({ title, width }));
+function more(p, r, t) {
+  if (!t) return Array(15).fill("");
+  const s = r.saha, occ = C.OCCUPIED.includes(C.str(r.report.tespitSonucu)), q = occ ? s.rights || {} : {}, o = C.previous(r), c = C.changes(r), d = C.deadline(r);
+  return [occ ? s.startBasis || "" : "", occ ? C.bracketText(C.bracket(C.datingOf(r))) : "", occ ? [...(s.claims || []), s.statement].filter(Boolean).join(" · ") : "", q.contract || "", q.share || "", q.building || "", occ ? s.takdirBilgi || "" : "", C.dayText(o?.day), C.str(o?.report.tespitSonucu), C.str(o?.report.kullaniciAdi), o?.area || "", c?.pct != null ? Math.round(c.pct) : "", s.bulkAction ? "Toplu kayıt" : "Tek tek", d?.step || "", C.dayText(d?.due)];
+}
 function excelRows() {
   const num = v => C.parseNumber(v) ?? C.str(v);
-  return [...pkg.properties].sort(byNo).map(p => { const r = recOf(p), t = C.touched(r), rep = t ? r.report : {}, s = r?.saha || {}, d = C.str(rep.baslangicTarihi).split("-"); return [p.il, p.ilce, p.mahalle, C.str(p.ada), C.str(p.parsel), num(p.yuzolcumu), p.cinsi, C.str(p.tasinmazNo || p.zeminId), C.STATE_TEXT[C.stateOf(r)], t ? C.fmtDate(s.completedAt || s.updatedAt) : "", C.str(rep.tespitSonucu), C.str(rep.kullanimAmaclari), num(rep.kullanimAlani), s.occupationAreaM2 || "", d.length === 3 ? d.reverse().join(".") : "", C.str(rep.kullaniciAdi), C.str(rep.kullaniciKimlik), C.str(rep.kullaniciAdres), C.str(rep.aciklama), C.str(rep.imzaDurumu), s.revisit?.required ? s.revisit.reason : "", (s.officeTasks || []).join(", "), [...(s.fieldNoteTags || []), s.fieldNote].filter(Boolean).join(" · "), s.gps ? s.gps.lat.toFixed(6) : "", s.gps ? s.gps.lon.toFixed(6) : "", s.gps ? Math.round(s.gps.accuracy || 0) : "", (s.photoMeta || []).length || ""]; });
+  return [...pkg.properties].sort(byNo).map(p => { const r = recOf(p), t = C.touched(r), rep = t ? r.report : {}, s = r?.saha || {}, d = C.str(rep.baslangicTarihi).split("-"); return [p.il, p.ilce, p.mahalle, C.str(p.ada), C.str(p.parsel), num(p.yuzolcumu), p.cinsi, C.str(p.tasinmazNo || p.zeminId), C.STATE_TEXT[C.stateOf(r)], t ? C.fmtDate(r.status === "completed" || s.completedAt ? s.completedAt : s.updatedAt) : "", C.str(rep.tespitSonucu), C.str(rep.kullanimAmaclari), num(rep.kullanimAlani), s.occupationAreaM2 || "", d.length === 3 ? d.reverse().join(".") : "", C.str(rep.kullaniciAdi), C.str(rep.kullaniciKimlik), C.str(rep.kullaniciAdres), C.str(rep.aciklama), C.str(rep.imzaDurumu), s.revisit?.required ? s.revisit.reason : "", (s.officeTasks || []).join(", "), [...(s.fieldNoteTags || []), s.fieldNote].filter(Boolean).join(" · "), s.gps ? s.gps.lat.toFixed(6) : "", s.gps ? s.gps.lon.toFixed(6) : "", s.gps ? Math.round(s.gps.accuracy || 0) : "", (s.photoMeta || []).length || "", ...more(p, r, t)]; });
 }
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 async function outExcel(zip) {
@@ -553,9 +773,9 @@ async function outExcel(zip) {
   let blob = new Blob([x], { type: XLSX }), lost = 0;
   if (zip) blob = await busy("Fotoğraflar toplanıyor…", () => zipBlob(async add => {
     await add(`${base}.xlsx`, x); const used = new Map();
-    for (const p of pkg.properties) { const r = recOf(p); if (!r) continue; let dir = safe(`${p.mahalle || ""}_${p.ada || "0"}_${p.parsel}`); const k = used.get(dir) || 0; used.set(dir, k + 1); if (k) dir += `_${safe(p.tasinmazNo || p.zeminId || k + 1)}`; let i = 0; for (const m of r.saha.photoMeta || []) { const b = await readPhoto(m); if (b) await add(`Fotograflar/${dir}/${++i}_${safe(m.type)}.jpg`, new Uint8Array(await b.arrayBuffer())); else lost++; } if (r.signature?.startsWith("data:image/png")) await add(`Fotograflar/${dir}/Imza.png`, new Uint8Array(await (await unData(r.signature)).arrayBuffer())); }
+    for (const p of pkg.properties) { const r = recOf(p); if (!r) continue; let dir = safe(`${p.mahalle || ""}_${p.ada || "0"}_${p.parsel}`); const k = used.get(dir) || 0; used.set(dir, k + 1); if (k) dir += `_${safe(p.tasinmazNo || p.zeminId || k + 1)}`; for (const x of [r, ...(r.rounds || [])]) { let i = 0; const sub = x === r ? "" : `Onceki_${C.tespitDay(x)}/`; for (const m of x.saha.photoMeta || []) { const b = await readPhoto(m); if (b) await add(`Fotograflar/${dir}/${sub}${++i}_${safe(m.type)}.jpg`, stampJpeg(new Uint8Array(await b.arrayBuffer()), { at: m.at, gps: m.gps, text: `${p.ilce || ""} ${p.mahalle || ""} ${label(p)} ${m.type}` })); else lost++; } } if (r.signature?.startsWith("data:image/png")) await add(`Fotograflar/${dir}/Imza.png`, new Uint8Array(await (await unData(r.signature)).arrayBuffer())); }
   }));
-  if (await deliver(`${base}.${zip ? "zip" : "xlsx"}`, blob, lost ? `${lost} fotoğraf okunamadı! ` : "") && list.length) { await markExported(list, at); renderFiles(); }
+  if (await deliver(`${base}.${zip ? "zip" : "xlsx"}`, blob, lost ? `${lost} fotoğraf okunamadı! ` : "") && list.length) { await markExported(list, at, zip ? "zipAt" : "excelAt"); renderFiles(); }
 }
 function unData(u) { const [h, b] = u.split(","), s = atob(b), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return new Blob([a], { type: h.slice(5).split(";")[0] }); }
 /** ZIP'i parça parça Blob'a yazar; bütün fotoğrafları aynı anda bellekte tutmaz. */
@@ -565,43 +785,57 @@ async function zipBlob(fill) {
   await fill(async (name, u8) => { const f = new ZipPassThrough(name); z.add(f); f.push(u8, true); if (err) throw err; });
   z.end(); await done; if (err) throw err; return new Blob(parts, { type: "application/zip" });
 }
+const PART = 60 * 1048576; // iPhone paylaşımında takılmasın diye büyük yedek, her biri tek başına açılabilen parçalara bölünür
 async function backup() {
-  await flush().catch(() => {}); const at = nowIso(); let n = 0, ph = 0, lost = 0;
-  const blob = await busy("Yedek hazırlanıyor…", () => zipBlob(async add => {
-    const records = {}; for (const x of packs) records[x.id] = x === pkg ? [...recs.values()] : [...(await S.records(x.id)).values()];
-    if (cur?.dirty) records[pkg.id] = [...records[pkg.id].filter(r => r.propertyId !== cur.r.propertyId), cur.r]; // yazılamayan son hal de yedeğe girsin
-    n = Object.values(records).flat().length;
-    await add("yedek.json", strToU8(JSON.stringify({ app: "METS_SAHA2_YEDEK", version: 1, appVersion: C.VERSION, at, packages: packs, records })));
-    for (const r of Object.values(records).flat()) for (const m of r.saha?.photoMeta || []) { const b = await readPhoto(m); if (b) { await add(`foto/${m.id}`, new Uint8Array(await b.arrayBuffer())); ph++; } else lost++; }
-  }));
-  if (await deliver(`METS_Saha2_Yedek_${stamp()}.zip`, blob, `${packs.length} liste, ${n} kayıt, ${ph} fotoğraf.${lost ? ` ${lost} fotoğraf okunamadı!` : ""} `)) { await S.kvSet("backupAt", at); toast("Yedek tarihi kaydedildi."); if (view === "files") renderFiles(); }
+  await flush().catch(() => {}); const at = nowIso(), rows = [];
+  for (const x of packs) for (const r of (recsBy.get(x.id) || new Map()).values()) rows.push([x.id, cur?.dirty && x === pkg && r.propertyId === cur.r.propertyId ? cur.r : r]); // yazılamayan son hal de yedeğe girsin
+  if (cur?.dirty && !recs.has(cur.r.propertyId)) rows.push([pkg.id, cur.r]);
+  const plan = await busy("Yedek planlanıyor…", async () => { const parts = [[]]; let size = 0; for (const e of rows) { let n = 0; for (const id of C.photoIds(e[1])) n += (await S.photo(id))?.buf.byteLength || 0; if (size && size + n > PART) { parts.push([]); size = 0; } parts.at(-1).push(e); size += n; } return parts; });
+  const st = stamp();
+  for (const [i, part] of plan.entries()) {
+    const many = plan.length > 1 ? `_${i + 1}-${plan.length}` : ""; let ph = 0, lost = 0;
+    const blob = await busy(many ? `Yedek ${i + 1} / ${plan.length} hazırlanıyor…` : "Yedek hazırlanıyor…", () => zipBlob(async add => {
+      const records = {}; for (const x of packs) records[x.id] = part.filter(e => e[0] === x.id).map(e => e[1]);
+      await add("yedek.json", strToU8(JSON.stringify({ app: "METS_SAHA2_YEDEK", version: 2, appVersion: C.VERSION, at, part: i + 1, parts: plan.length, people, packages: packs, records })));
+      for (const [, r] of part) for (const id of C.photoIds(r)) { const b = await readPhoto({ id }); if (b) { await add(`foto/${id}`, new Uint8Array(await b.arrayBuffer())); ph++; } else lost++; }
+    }));
+    if (!await deliver(`METS_Saha2_Yedek_${st}${many}.zip`, blob, `${many ? `${plan.length} parçanın ${i + 1}. parçası. ` : ""}${packs.length} liste, ${part.length} kayıt, ${ph} fotoğraf.${lost ? ` ${lost} fotoğraf okunamadı!` : ""} `)) { if (many) toast("Yedek yarım kaldı; yedeklendi sayılmadı.", 5000); return; }
+  }
+  await S.kvSet("backupAt", at); pref("backupAt", at); toast("Yedek tarihi kaydedildi."); if (view === "files") renderFiles(); if (view === "list") renderList();
 }
 const goodRec = r => r && typeof r === "object" && r.propertyId != null && typeof (r.report ?? {}) === "object";
 /** Yedekten gelen liste ve kayıtları ekler. Telefondaki daha yeni kayıt hiçbir zaman ezilmez. */
-async function importAll(list, photoOf) {
+async function importAll(list, photoOf, folk = []) {
   let added = 0, kept = 0, ph = 0, lost = 0;
+  for (const x of folk) { const o = people.find(y => y.id === x.id); if (!o) people.push(x); else if ((x.at || "") > (o.at || "")) Object.assign(o, x); }
+  if (folk.length) await S.kvSet("people", people);
   for (const { pack, records } of list) {
     const old = packs.find(x => x.id === pack.id); let use = pack;
-    if (old) { use = C.mergePackage(pack, old); const have = new Set(old.properties.map(p => p.id)); use.properties.push(...pack.properties.filter(p => !have.has(p.id))); delete use.dropped; }
+    if (old) { use = { ...C.mergePackage(pack, old), name: old.name }; const have = new Set(old.properties.map(p => p.id)); use.properties.push(...pack.properties.filter(p => !have.has(p.id))); delete use.dropped; }
     await S.putPackage(use); if (old) packs[packs.indexOf(old)] = use; else packs.push(use);
     const now = await S.records(pack.id);
     for (const x of records) {
       const o = now.get(x.propertyId); if (o && (o.saha?.updatedAt || "") >= (x.saha?.updatedAt || "")) { kept++; continue; }
       const r = { ...x, report: x.report || {}, saha: { ...(x.saha || {}) }, signature: x.signature || "", history: Array.isArray(x.history) ? x.history : [], rev: o?.rev || 0 }, add = [], metas = [];
-      for (const m of r.saha.photoMeta || []) { const buf = await photoOf(m); if (!buf) { lost++; continue; } const id = uuid(); add.push({ id, buf, type: "image/jpeg" }); metas.push({ ...m, id }); ph++; }
-      r.saha.photoMeta = metas; await S.saveRecords(pack.id, [r], { add, remove: (o?.saha?.photoMeta || []).map(m => m.id).filter(Boolean) }); added++;
+      r.rounds = structuredClone(x.rounds || []); if (r.saha.dating) r.saha.dating = structuredClone(r.saha.dating); const ids = new Map();
+      for (const m of r.saha.photoMeta || []) { const buf = await photoOf(m); if (!buf) { lost++; continue; } const id = uuid(); ids.set(m.id, id); add.push({ id, buf, type: "image/jpeg" }); metas.push({ ...m, id }); ph++; }
+      r.saha.photoMeta = metas;
+      for (const old2 of C.photoIds({ saha: { dating: r.saha.dating }, rounds: r.rounds })) if (!ids.has(old2)) { const buf = await photoOf({ id: old2 }); if (!buf) { lost++; continue; } const id = uuid(); ids.set(old2, id); add.push({ id, buf, type: "image/jpeg" }); ph++; }
+      for (const q of [r, ...r.rounds]) { if (q !== r) q.saha.photoMeta = (q.saha.photoMeta || []).filter(m => ids.has(m.id)).map(m => ({ ...m, id: ids.get(m.id) })); for (const m of q.saha.photoMeta) if (m.refId) m.refId = ids.get(m.refId) || ""; for (const d of q.saha.dating || []) if (d.photoId) d.photoId = ids.get(d.photoId) || ""; }
+      await S.saveRecords(pack.id, [r], { add, remove: o ? C.photoIds(o) : [] }); added++;
     }
   }
-  await usePackage(list[0].pack.id);
+  await loadAll(); await usePackage(list[0].pack.id);
   return `${added} kayıt ve ${ph} fotoğraf geri yüklendi.${kept ? ` ${kept} kayıt telefonda aynı veya daha yeni olduğu için değişmedi.` : ""}${lost ? ` ${lost} fotoğraf yedekte bulunamadı!` : ""}`;
 }
-async function restoreZip(buf, j) {
+async function restoreZip(z) {
+  let j; try { j = JSON.parse(strFromU8(await z.get("yedek.json"))); } catch {}
   const fail = () => { throw Error("Yedek dosyası bozuk. Telefondaki veriler değişmedi."); };
   if (j?.app !== "METS_SAHA2_YEDEK" || !Array.isArray(j.packages) || !j.packages.length || !j.records) fail();
   for (const p of j.packages) if (!p?.id || !Array.isArray(p.properties) || !Array.isArray(j.records[p.id] || []) || !(j.records[p.id] || []).every(goodRec)) fail();
   const n = Object.values(j.records).flat().length;
-  if (!await confirmBox("Yedek geri yüklensin mi?", `${C.fmtDate(j.at)} tarihli yedek: ${j.packages.length} liste, ${n} kayıt.\n\nTelefondaki daha yeni kayıtlar korunur, hiçbir liste silinmez.`, "Geri yükle")) return;
-  const u8 = new Uint8Array(buf), t = await busy("Yedek geri yükleniyor…", () => importAll(j.packages.map(p => ({ pack: p, records: j.records[p.id] || [] })), async m => { const k = `foto/${m.id}`, x = unzipSync(u8, { filter: f => f.name === k })[k]; return x ? x.slice().buffer : null; }));
+  if (!await confirmBox("Yedek geri yüklensin mi?", `${C.fmtDate(j.at)} tarihli yedek: ${j.packages.length} liste, ${n} kayıt.${j.parts > 1 ? ` Bu, ${j.parts} parçanın ${j.part}. parçası; ötekileri de ayrıca ekleyin.` : ""}\n\nTelefondaki daha yeni kayıtlar korunur, hiçbir liste silinmez.`, "Geri yükle")) return;
+  const t = await busy("Yedek geri yükleniyor…", () => importAll(j.packages.map(p => ({ pack: p, records: j.records[p.id] || [] })), async m => { const x = m.id ? await z.get(`foto/${m.id}`) : null; return x ? x.slice().buffer : null; }, Array.isArray(j.people) ? j.people.filter(x => x?.id) : []));
   await ask({ title: "Yedek yüklendi", text: t }); go("#/liste");
 }
 /** v0.19 / v0.20 cihaz yedeği */
@@ -617,10 +851,11 @@ async function restoreOld(x) {
   await ask({ title: "Aktarma bitti", text: t }); go("#/liste");
 }
 async function deletePk(id) {
-  const x = packs.find(q => q.id === id), rr = [...(await S.records(id)).values()].filter(C.touched), un = rr.filter(C.isUnexported).length;
-  if (!await confirmBox(`“${x.name}” silinsin mi?`, `${x.properties.length} taşınmaz, ${rr.length} tespit ve fotoğrafları telefondan silinir; geri alınamaz.${un ? `\n\nDİKKAT: ${un} tespit henüz aktarılmadı.` : ""}`, un ? "Aktarılmadan sil" : "Sil", "danger")) return;
+  const x = packs.find(q => q.id === id), rr = [...(recsBy.get(id) || new Map()).values()].filter(C.touched), un = rr.filter(C.isUnexported).length;
+  if (!await confirmBox(`“${x.name}” silinsin mi?`, `${x.properties.length} taşınmaz, ${rr.length} tespit ve fotoğrafları telefondan silinir; geri alınamaz.${un ? `\n\nDİKKAT: ${un} tespit fotoğraflarıyla birlikte henüz dışarı alınmadı.` : ""}`, un ? "Aktarılmadan sil" : "Sil", "danger")) return;
   if (un && !await confirmBox("Son kez soruyorum", `${un} aktarılmamış tespit kalıcı olarak silinecek.`, "Evet, sil", "danger")) return;
-  await S.deletePackage(id); packs = packs.filter(q => q !== x); if (pkg === x) await usePackage(packs[0]?.id); renderFiles(); toast("Liste silindi.");
+  await S.deletePackage(id); packs = packs.filter(q => q !== x); recsBy.delete(id); const live = new Set(everyRec().flatMap(e => [e.r, ...(e.r.rounds || [])]).map(q => q.saha.personId)); people = people.filter(q => live.has(q.id)); await S.kvSet("people", people); // başka listede geçmeyen kişi bilgisi telefonda kalmasın
+  if (pkg === x) await usePackage(packs[0]?.id); renderFiles(); toast("Liste silindi.");
 }
 function kmlList() { const a = pkg.properties.filter(p => !C.geometry(p).length).sort(byNo), b = pkg.properties.filter(C.kmlNeedsReview).sort(byNo), li = (P, f) => `<ul>${P.map(p => `<li>${esc([p.ilce, p.mahalle].filter(Boolean).join(", "))} <b>${esc(label(p))}</b>${f(p)}</li>`).join("")}</ul>`; ask({ title: "Parsel sınırları", html: `${b.length ? `<h3>Kontrol bekleyen ${b.length}</h3>${li(b, p => `<br>${esc(p.kml.message || "")}`)}` : ""}${a.length ? `<h3>Sınırı olmayan ${a.length}</h3>${li(a, () => "")}` : ""}`, buttons: [["", "Kapat"]] }); }
 
@@ -637,16 +872,19 @@ const ACT = {
   back: () => history.length > 1 ? history.back() : go("#/liste"), reopen, complete: completeRecord,
   opt(b) {
     if (locked()) return; const { name, v } = b.dataset, r = cur.r, on = b.getAttribute("aria-pressed") !== "true";
+    if (name === "claim") { const a = new Set(r.saha.claims || []); on ? a.add(v) : a.delete(v); r.saha.claims = [...a]; b.setAttribute("aria-pressed", on); if (on) { const k = C.CLAIMS[v]; r.saha.officeTasks = [...new Set([...(r.saha.officeTasks || []), k])]; $(`.opt[data-name="task"][data-v="${k}"]`)?.setAttribute("aria-pressed", true); toast(`Büro işlerine eklendi: ${k}`); } return touch(); }
+    if (["basis", "contract", "share", "building"].includes(name)) { if (name === "basis") r.saha.startBasis = on ? v : ""; else r.saha.rights = { ...(r.saha.rights || {}), [name]: on ? v : "" }; $$(`[data-name="${name}"]`, $("#v-rec")).forEach(x => x.setAttribute("aria-pressed", on && x === b)); touch(); return renderOcc(); }
     if (name === "note" || name === "task") { const k = name === "note" ? "fieldNoteTags" : "officeTasks", a = new Set(r.saha[k] || []); on ? a.add(v) : a.delete(v); r.saha[k] = [...a]; b.setAttribute("aria-pressed", on); }
     else { const arr = name !== "imzaDurumu"; r.report[name] = on ? (arr ? [v] : v) : (arr ? [] : ""); $$(`[data-name="${name}"]`, $("#v-rec")).forEach(x => x.setAttribute("aria-pressed", on && x === b)); }
     touch(); renderOcc(); renderSign();
   },
-  async gps() { try { const g = await needGps(), d = C.geometry(cur.p).length ? C.distanceToParcel(here(), C.geometry(cur.p)) : 0; if (d > Math.max(100, g.accuracy * 2) && !await confirmBox("Parselden uzaktasınız", `Parsel sınırına ${C.fmtDist(d)}. Konum yine de kaydedilsin mi?`, "Yine de kaydet")) return; cur.r.saha.gps = { ...g }; touch(); renderPlace(); toast(`Konum kaydedildi (±${Math.round(g.accuracy)} m).`); } catch (e) { toast(e.message, 6000); } },
-  async entry() { try { const g = await needGps(), d = C.geometry(cur.p).length ? C.distanceToParcel(here(), C.geometry(cur.p)) : 0; if (d > 250 && !await confirmBox("Parselden uzaktasınız", `Giriş noktası parsele ${C.fmtDist(d)} uzakta olacak.`, "Yine de kaydet")) return; cur.r.saha.entryPoint = { lat: g.lat, lon: g.lon, accuracy: g.accuracy, at: g.at }; touch(); toast("Giriş noktası kaydedildi; yol tarifi buraya götürür."); } catch (e) { toast(e.message, 6000); } },
-  onMap: () => { sel = cur.p.id; bulk = false; const g = C.geometry(cur.p); mapFit = false; if (!place().includes(cur.p)) { ui.ilce = cur.p.ilce || ""; ui.mah = cur.p.mahalle || ""; } go("#/harita"); setTimeout(() => map.fitBounds(L.latLngBounds(g.map(ll)), { padding: [60, 120], maxZoom: 19, animate: false }), 60); },
+  async gps() { try { const g = await goodGps(cur.p); if (!g) return; cur.r.saha.gps = { ...g }; touch(); renderPlace(); toast(`Konum kaydedildi (±${Math.round(g.accuracy)} m).`); } catch (e) { toast(e.message, 6000); } },
+  async entry() { try { const g = await goodGps({ ...cur.p, geometry: [] }); if (!g) return; const d = C.geometry(cur.p).length ? C.distanceToParcel([g.lon, g.lat], C.geometry(cur.p)) : 0; if (d > 250 && !await confirmBox("Parselden uzaktasınız", `Giriş noktası parsele ${C.fmtDist(d)} uzakta olacak.`, "Yine de kaydet")) return; cur.r.saha.entryPoint = { lat: g.lat, lon: g.lon, accuracy: g.accuracy, at: g.at }; touch(); toast("Giriş noktası kaydedildi; yol tarifi buraya götürür."); } catch (e) { toast(e.message, 6000); } },
+  round: startRound, roundUndo: cancelRound, same: sameAsBefore, past: openPast, addDate: () => addDating(), delDate: b => delDating(b.dataset.id), pickWho: pickPerson, unkWho: unknownPerson, person: b => personCard(b.dataset.id), sugWho: b => applyPerson(people.find(x => x.id === b.dataset.id)), rephoto: b => rephoto(b.dataset.id), takip: b => editTakip(b.dataset.pk, b.dataset.id, b.dataset.rd), ics: outIcs, leave: leaveVillage, word: b => outWord(b.dataset.id), wordRec: () => outWordRecord(), openRec: async b => { if (b.dataset.pk !== pkg?.id) await usePackage(b.dataset.pk); $("#dlg").open && $("#dlg").close(); go(`#/t/${encodeURIComponent(b.dataset.id)}`); },
+  onMap: () => { sel = cur.p.id; bulk = false; const g = C.geometry(cur.p); mapFit = false; if (!place().includes(cur.p)) { ui.ilce = cur.p.ilce || ""; ui.mah = cur.p.mahalle || ""; } fitTo = [g, [60, 120], 19]; go("#/harita"); },
   async kmlOk() { if (!await confirmBox("Parsel sınırı doğru mu?", `${cur.p.kml.message || ""}\n\nHaritada kontrol ettiyseniz onaylayın.`, "Sınır doğru")) return; cur.p.kml = { ...cur.p.kml, status: "matched", message: "Sahada elle onaylandı", confirmedAt: nowIso(), mobileAddedAt: cur.p.kml.mobileAddedAt || nowIso() }; await S.putPackage(pkg); renderPlace(); },
   async draw() { await flush(); startDraw(cur.p); }, oneKml: () => $("#kmlFile").click(),
-  async camera() { await flush().catch(() => {}); $("#camFile").click(); }, async gallery() { await flush().catch(() => {}); $("#galFile").click(); },
+  async camera() { cur.ref = null; await flush().catch(() => {}); $("#camFile").click(); }, async gallery() { await flush().catch(() => {}); $("#galFile").click(); },
   delPhoto: b => removePhoto(b.dataset.id), zoom: b => ask({ title: b.alt, html: `<img class="zoom" src="${b.src}" alt="">`, buttons: [["", "Kapat"]] }),
   sign: signature, async signClear() { if (await confirmBox("İmza silinsin mi?", "", "Sil", "danger")) { cur.r.signature = ""; delete cur.r.saha.signedText; delete cur.r.saha.signedAt; touch(); renderSign(); } },
   outMets, outXlsx: () => outExcel(false), outZip: () => outExcel(true), backup, usePk: async b => { await usePackage(b.dataset.id); go("#/liste"); }, delPk: b => deletePk(b.dataset.id), kmlList,
@@ -660,14 +898,15 @@ document.addEventListener("input", e => {
   if (!cur || !t.closest("#v-rec")) return;
   if (t.id === "ptype") { cur.ptype = t.value; return; }
   if (locked()) return; const r = cur.r;
-  if (t.name) { r.report[t.name] = t.value; touch(); renderOcc(); if (r.signature) renderSign(); }
+  if (t.name) { r.report[t.name] = t.value; if (t.name === "kullaniciAdi") { delete r.saha.personId; delete r.saha.personDesc; renderWho(); } touch(); renderOcc(); if (t.name === "baslangicTarihi") renderDating(); if (r.signature) renderSign(); }
+  else if (t.id === "statement" || t.id === "takdirBilgi") { r.saha[t.id] = t.value; touch(); }
   else if (t.id === "fnote") { r.saha.fieldNote = t.value; touch(); }
   else if (t.id === "rev") { r.saha.revisit = t.checked ? { required: true, reason: C.REVISIT_REASONS[0], at: nowIso() } : { required: false, reason: "" }; touch(); renderRevisit(); }
   else if (t.id === "revReason") { r.saha.revisit.reason = t.value; touch(); }
 });
 const onFiles = (id, f) => $(id).addEventListener("change", e => { const a = [...e.target.files]; e.target.value = ""; if (a.length) f(a).catch(x => { console.error(x); toast(x.message, 5000); }); });
 onFiles("#anyFile", addFiles);
-onFiles("#camFile", a => addPhotos(a, true));
+onFiles("#camFile", a => { const m = cur?.ref; if (cur) cur.ref = null; return addPhotos(a, true, m); });
 onFiles("#galFile", a => addPhotos(a, false));
 onFiles("#kmlFile", async a => { const p = cur?.p; if (p) await addKml(await Promise.all(a.map(async f => [f.name, await f.text()])), p); });
 addEventListener("hashchange", () => route().catch(console.error));
@@ -688,7 +927,7 @@ async function offline() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) reg.update().catch(() => {}); });
 }
 async function boot() {
-  try { await S.openStore(); packs = await S.packages(); await recover().catch(console.error); const id = pref("pkg"); await usePackage(packs.some(x => x.id === id) ? id : packs[0]?.id); }
+  try { await S.openStore(); packs = await S.packages(); await recover().catch(console.error); people = (await S.kvGet("people")) || []; await loadAll(); const id = pref("pkg"); await usePackage(packs.some(x => x.id === id) ? id : packs[0]?.id); }
   catch (e) { console.error(e); alarm(`Telefondaki veri deposu açılamadı. ${e.message} Uygulamayı kapatıp yeniden açın.`, false); return; }
   await route(); offline().catch(console.error);
 }

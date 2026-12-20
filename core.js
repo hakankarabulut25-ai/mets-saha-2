@@ -1,7 +1,7 @@
 // METS Saha 2 — çekirdek: biçimler, alan/mesafe hesabı, KML, doğrulama, METS dosya biçimi.
 // Bu dosya ekrana dokunmaz; bütün hesaplar burada durur.
 
-export const VERSION = "2.0.0";
+export const VERSION = "2.1.0";
 export const MAX_PHOTOS = 12;
 export const RESULTS = ["Boş-kullanılmıyor", "İşgalli", "Kısmen işgalli", "Kamu kullanımında", "Sınır ihtilafı", "Yerinde tespit edilemedi"];
 export const OCCUPIED = ["İşgalli", "Kısmen işgalli"];
@@ -11,7 +11,12 @@ export const REVISIT_REASONS = ["Kullanıcı bulunamadı", "Sınır belirsiz", "
 export const NOTE_TAGS = ["Araç girmez", "Muhtarla git", "Çit / kapı var", "Dere / geçiş engeli", "Telefon çekmiyor", "Giriş noktası önemli"];
 export const OFFICE_TASKS = ["TCKN araştır", "KML kontrol", "İzin araştır", "Dosya incele", "Hukuki değerlendirme", "İmar / kurum araştırması"];
 export const PHOTO_TYPES = ["Genel görünüm", "İşgal alanı", "Yapı", "Sınır", "Giriş", "Diğer"];
-export const GPS_FRESH_MS = 120000;
+export const BASES = ["Şagilin beyanı", "Muhtar / komşu beyanı", "Önceki tespit", "Belge", "Uydu / hava fotoğrafı", "Tahmin"];
+export const CLAIMS = { "Dedemden kaldı": "Hukuki değerlendirme", "Satın aldım": "Dosya incele", "Kiracıyım": "İzin araştır", "İzin aldım": "İzin araştır" };
+export const DATE_SOURCES = ["Uydu görüntüsü", "Hava fotoğrafı", "Belge", "Muhtar / komşu beyanı", "Şagilin beyanı", "Diğer"];
+export const BUILDINGS = ["Yapı yok", "Kullanana ait", "Başkasına ait", "Hazineye ait", "Bilinmiyor"];
+export const YNU = ["Evet", "Hayır", "Bilinmiyor"];
+export const GPS_FRESH_MS = 60000, GPS_COARSE = 50;
 
 /* ---------- metin ve sayı ---------- */
 export const val1 = v => Array.isArray(v) ? (v[0] || "") : (v ?? "");
@@ -201,7 +206,7 @@ export function applyKml(row, p, sure, method, others) {
 export const kmlNeedsReview = p => geometry(p).length > 0 && !!p.kml?.status && !["MATCHED", "ESLESTI", "EŞLEŞTİ"].includes(String(p.kml.status).toLocaleUpperCase("en-US"));
 
 /* ---------- kayıtlar ---------- */
-export const newRecord = p => ({ propertyId: p.id, key: p.key ?? p.id, status: "draft", report: clone(p.report) || {}, saha: {}, signature: "", history: (Array.isArray(p.history) ? p.history : []).map(normHistory).filter(Boolean) });
+export const newRecord = p => ({ propertyId: p.id, key: p.key ?? p.id, status: "draft", report: clone(p.report) || {}, saha: {}, signature: "", rounds: [], history: (Array.isArray(p.history) ? p.history : []).map(normHistory).filter(Boolean) });
 export function normHistory(h) {
   if (!h || typeof h !== "object") return null;
   return { id: h.id || `H-${Date.parse(h.at || h.completedAt || h.date || "") || 0}-${Math.random().toString(36).slice(2, 6)}`, at: h.at || h.completedAt || h.date || "", source: h.source || "history", report: clone(h.report || h.tespit) || {}, occupationAreaM2: Number(h.occupationAreaM2 ?? h.saha?.occupationAreaM2) || null, occupationPercent: Number(h.occupationPercent ?? h.saha?.occupationPercent) || null, photos: Array.isArray(h.photos) ? h.photos.slice(0, 2) : [], photoCount: Number(h.photoCount ?? h.photos?.length) || 0 };
@@ -219,18 +224,21 @@ export const occupantIn = rep => OCCUPIED.includes(str(rep?.tespitSonucu)) || OC
 /** Parselde eski işgal/şagil bilgisi var mı? Varsa toplu "Boş" işlemine alınmaz. */
 export function hasOccupant(p, r) {
   const last = (r?.history || []).at(-1);
-  return occupantIn(r?.report ?? p.report) || drawing(r).length > 0 || occupantIn(last?.report) || (!r && occupantIn((p.history || []).at(-1)?.report));
+  return occupantIn(r?.report ?? p.report) || drawing(r).length > 0 || occupantIn(last?.report) || occupantIn(r?.rounds?.at(-1)?.report) || (!r && occupantIn((p.history || []).at(-1)?.report));
 }
-export const isUnexported = r => touched(r) && !(r.saha.lastExportedAt && r.saha.lastExportedAt >= (r.saha.updatedAt || ""));
+const after = (a, r) => !!a && a >= (r.saha.updatedAt || "");
+/** METS sonuç dosyasına girmemiş kayıt */
+export const isUnsent = r => touched(r) && !after(r.saha.lastExportedAt, r);
+/** Fotoğraflarıyla birlikte telefondan hiç çıkmamış kayıt (Excel listesi fotoğraf taşımadığı için sayılmaz) */
+export const isUnexported = r => isUnsent(r) && !after(r.saha.zipAt, r);
 export const signText = r => JSON.stringify([r.report, drawing(r)]);
 
 export function snapshot(r, source = "METS Saha") {
   return { id: `H-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, at: r.saha?.completedAt || new Date().toISOString(), source, report: clone(r.report), occupationAreaM2: Number(r.saha?.occupationAreaM2) || null, occupationPercent: Number(r.saha?.occupationPercent) || null, photos: [], photoCount: r.saha?.photoMeta?.length || 0 };
 }
-const snapKey = s => JSON.stringify([s.report, s.occupationAreaM2]);
+const snapKey = s => JSON.stringify([s.report, s.occupationAreaM2, String(s.at).slice(0, 10)]); // tarih de anahtarda: "durum aynı" olan yıl da geçmişte kalır
 export function pushHistory(r, snap) {
-  const last = r.history.at(-1);
-  if (last && snapKey(last) === snapKey(snap)) return false;
+  if (r.history.some(h => snapKey(h) === snapKey(snap))) return false;
   r.history = [...r.history, snap].slice(-12);
   return true;
 }
@@ -256,13 +264,121 @@ export function validate(p, r, photoCount) {
     if (d.length) { const c = checkDrawing(d, geometry(p)); if (c.problem) errors.push(`İşgal çizimi: ${c.problem}`); }
     else if (res === "Kısmen işgalli" && geometry(p).length) warnings.push("İşgal alanı haritada çizilmedi");
   }
-  if (!photoCount) warnings.push("Fotoğraf yok");
-  if (!g) warnings.push("Konum kaydedilmedi");
-  else if (geometry(p).length) { const d = distanceToParcel([g.lon, g.lat], geometry(p)); if (d > Math.max(50, (g.accuracy || 0) * 2)) warnings.push(`Kayıtlı konum parselden ${fmtDist(d)} uzakta`); }
+  if (occ) {
+    const drawn = Number(r.saha.occupationAreaM2) || 0, b = bracket(datingOf(r)), start = str(rep.baslangicTarihi);
+    if (drawn && area > 0 && Math.abs(area - drawn) / drawn > .1) warnings.push(`Yazılan alan (${fmtArea(area)} m²) çizilenden (${fmtArea(drawn)} m²) farklı`);
+    if (!start) warnings.push("Kullanım başlangıcı yazılmadı");
+    else if (!r.saha.startBasis) warnings.push("Başlangıç tarihinin dayanağı seçilmedi");
+    if (start && b && (start > b.to || (b.from && start < b.from))) warnings.push(`Başlangıç tarihi bulgularla uyuşmuyor: ${bracketText(b)}`);
+    const q = r.saha.rights || {};
+    if (!q.contract || !q.share || !q.building) warnings.push("Sözleşme, paydaşlık ve yapı soruları yanıtlanmadı");
+  }
+  const again = (r.rounds || []).length > 0, why = str(rep.aciklama), need = t => again && !why ? errors.push(`${t} (alınamadıysa nedenini Açıklama'ya yazın)`) : warnings.push(t);
+  if (!photoCount) need(again ? "Yeni döneme ait fotoğraf yok" : "Fotoğraf yok");
+  if (!g) need(again ? "Yeni döneme ait konum yok" : "Konum kaydedilmedi");
+  if (g && g.accuracy > GPS_COARSE) warnings.push(`Konum çok kaba (±${Math.round(g.accuracy)} m)`);
+  if (g && geometry(p).length) { const d = distanceToParcel([g.lon, g.lat], geometry(p)); if (d > farLimit(g.accuracy)) warnings.push(`Kayıtlı konum parselden ${fmtDist(d)} uzakta`); }
   if (kmlNeedsReview(p)) warnings.push("Parsel sınırı (KML) kontrol bekliyor");
   if (str(rep.imzaDurumu) === "İmzalandı" && !r.signature) warnings.push("“İmzalandı” seçili ama imza yok");
   if (r.signature && r.saha.signedText && r.saha.signedText !== signText(r)) warnings.push("İmzadan sonra bilgiler değişti");
   return { errors, warnings };
+}
+
+/** Kaba konum denetimi gevşetmez: pay en çok 100 m. */
+export const farLimit = acc => Math.max(50, Math.min(acc || 0, GPS_COARSE) * 2);
+
+/* ---------- dönemler: her tespit kendi delilleriyle ayrı saklanır ---------- */
+export const tespitDay = r => r?.saha?.completedAt ? dayKey(new Date(r.saha.completedAt)) : "";
+export const addDays = (day, n) => { const [y, m, d] = day.split("-").map(Number); return dayKey(new Date(y, m - 1, d + n)); };
+export const addYears = (day, n) => { const [y, m, d] = day.split("-").map(Number), t = new Date(y + n, m - 1, d); return dayKey(t.getMonth() === m - 1 ? t : new Date(y + n, m, 0)); };
+export const dayText = d => /^\d{4}-\d{2}-\d{2}$/.test(d || "") ? d.split("-").reverse().join(".") : "";
+export const daysLeft = day => Math.round((new Date(`${day}T12:00`) - new Date(`${dayKey()}T12:00`)) / 864e5);
+/** Son tespitin üzerinden bir yıl geçti mi? (Yönetmelik 84/1: yılda en az bir) */
+export const isDue = r => r?.status === "completed" && !!tespitDay(r) && addYears(tespitDay(r), 1) <= dayKey();
+export function newRound(r) {
+  const { rev, rounds = [], history, propertyId, key, ...old } = clone(r), s = old.saha, now = new Date().toISOString();
+  const saha = { updatedAt: now, roundAt: now };
+  for (const k of ["entryPoint", "fieldNote", "fieldNoteTags", "dating"]) if (s[k]) saha[k] = clone(s[k]);
+  return { ...r, status: "draft", signature: "", report: { tespitSonucu: [], kullanimAmaclari: [], kullanimAlani: "", baslangicTarihi: "", kullaniciAdi: "", kullaniciKimlik: "", kullaniciAdres: "", aciklama: "", imzaDurumu: "" }, saha, rounds: [...rounds, { id: `D-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...old }] };
+}
+/** "Durum aynı": bilgileri getirir; konum, fotoğraf, imza ve açıklama getirilmez. */
+export function carryOver(r) {
+  const o = r.rounds.at(-1); if (!o) return;
+  for (const k of ["tespitSonucu", ...OCC_FIELDS]) if (o.report[k] != null) r.report[k] = clone(o.report[k]);
+  for (const k of ["personId", "personDesc", "rights", "startBasis", "statement", "claims", "takdirBilgi", ...DRAW_KEYS]) if (o.saha[k] != null) r.saha[k] = clone(o.saha[k]);
+  r.saha.carriedFrom = tespitDay(o);
+}
+/** Şimdikinden önceki tespit: {report, day, area} */
+export function previous(r) {
+  const o = r?.rounds?.at(-1);
+  if (o) return { report: o.report, day: tespitDay(o), area: parseNumber(o.report.kullanimAlani) || Number(o.saha.occupationAreaM2) || null, round: o };
+  const day = tespitDay(r), h = (r?.history || []).filter(x => x.at && (!day || dayKey(new Date(x.at)) < day) && str(x.report?.tespitSonucu)).at(-1);
+  return h ? { report: h.report, day: dayKey(new Date(h.at)), area: parseNumber(h.report.kullanimAlani) || h.occupationAreaM2 } : null;
+}
+export function changes(r) {
+  const o = previous(r); if (!o || !str(r.report.tespitSonucu)) return null;
+  const a = parseNumber(r.report.kullanimAlani) || Number(r.saha.occupationAreaM2) || null, out = [], f = (t, x, y) => { if (x !== y) out.push(`${t}: ${x || "—"} → ${y || "—"}`); };
+  f("Sonuç", str(o.report.tespitSonucu), str(r.report.tespitSonucu)); f("Kullanan", str(o.report.kullaniciAdi), str(r.report.kullaniciAdi)); f("Amaç", str(o.report.kullanimAmaclari), str(r.report.kullanimAmaclari));
+  const pct = a && o.area ? (a - o.area) / o.area * 100 : null;
+  if (pct != null && Math.abs(pct) >= 1) out.push(`Alan: ${fmtArea(o.area)} → ${fmtArea(a)} m² (${pct > 0 ? "+" : "−"}%${Math.abs(pct).toFixed(0)})`);
+  return { day: o.day, list: out, pct };
+}
+/** Kayda bağlı bütün fotoğraflar (eski dönemler ve tarih bulguları dahil) */
+export const photoIds = r => [...new Set([r, ...(r.rounds || [])].flatMap(x => [...(x.saha?.photoMeta || []).map(m => m.id), ...(x.saha?.dating || []).map(d => d.photoId)]).filter(Boolean))];
+
+/* ---------- işgal ne zaman başladı? "o tarihte yok / var" bulguları ---------- */
+export function datingOf(r) {
+  const out = (r.saha.dating || []).map(d => ({ ...d })), days = new Set(), add = (day, rep, src) => { const res = str(rep?.tespitSonucu); if (!day || days.has(day)) return; if (OCCUPIED.includes(res)) { out.push({ date: day, state: "var", src }); days.add(day); } else if (res === "Boş-kullanılmıyor") { out.push({ date: day, state: "yok", src }); days.add(day); } };
+  const now = tespitDay(r) || dayKey(); add(now, r.report, "Bu tespit");
+  for (const o of r.rounds || []) add(tespitDay(o), o.report, "Önceki tespit");
+  for (const h of r.history || []) if (h.at && dayKey(new Date(h.at)) < now && !/Silinmeden|öncesi/.test(h.source || "")) add(dayKey(new Date(h.at)), h.report, "Önceki tespit");
+  return out.filter(d => d.date).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+}
+export function bracket(list) {
+  const s = list.filter(d => d.state !== "belirsiz"), no = s.filter(d => d.state === "yok"), from = no.at(-1)?.date || "", yes = s.filter(d => d.state === "var"), to = yes.find(d => d.date > from)?.date;
+  if (!to) return null;
+  return { from, to, earlier: from && yes[0].date <= from ? yes[0].date : "", findings: s.length };
+}
+export const bracketText = b => !b ? "" : `${b.from ? `${dayText(b.from)} tarihinde yok, ${dayText(b.to)} tarihinde var` : `en geç ${dayText(b.to)} tarihinde var; öncesine ait "yok" bulgusu yok`}${b.earlier ? `. ${dayText(b.earlier)} tarihinde de görülmüş: arada kesinti olabilir` : ""}`;
+/** Ecrimisil için geriye gidilebilecek dönem: en çok 5 yıl (Yönetmelik 85/1) */
+export function period(r) {
+  const end = tespitDay(r), start = str(r.report.baslangicTarihi); if (!end || !start) return null;
+  const limit = addYears(end, -5); return { start: start > limit ? start : limit, end, cut: start < limit };
+}
+
+/* ---------- süreler (Hazine Taşınmazlarının İdaresi Hk. Yön. 85/1, 86/1-2, 87/1) ---------- */
+export function deadline(x) {
+  if (x?.status !== "completed" || !OCCUPIED.includes(str(x.report?.tespitSonucu)) || !tespitDay(x)) return null;
+  const t = x.saha.takip || {}; if (t.kapali) return null;
+  if (!t.takdir) return { step: "Ecrimisil takdiri", due: addDays(tespitDay(x), 15), rule: "tespitten 15 gün" };
+  if (!t.teblig) return { step: "İhbarnamenin tebliği", due: addDays(t.takdir, 15), rule: "takdirden 15 gün" };
+  const f = addDays(t.teblig, 30), o = addDays(t.teblig, 60);
+  return f >= dayKey() ? { step: "Düzeltme talebi süresi biter", due: f, rule: "tebliğden 30 gün", wait: true } : { step: "Ödeme süresi biter", due: o, rule: "tebliğden 60 gün", wait: true };
+}
+
+/* ---------- gerçekten fuzuli şagil mi? ---------- */
+export function rightsIssues(r) {
+  const q = r?.saha?.rights || {}, out = [];
+  if (!OCCUPIED.includes(str(r?.report?.tespitSonucu))) return out;
+  if (q.contract === "Evet") out.push("sözleşme veya izin olabilir");
+  if (q.share === "Evet") out.push("taşınmazda payı olabilir");
+  if (q.building === "Başkasına ait") out.push("yapı başkasına ait olabilir");
+  return out;
+}
+
+/* ---------- köyden çıkmadan: yalnız yerinde tamamlanabilecek eksikler ---------- */
+export function fieldGaps(p, r) {
+  if (!touched(r) || (r.status === "completed" && !r.saha.revisit?.required)) return [];
+  const g = [], res = str(r.report.tespitSonucu), occ = OCCUPIED.includes(res), n = (r.saha.photoMeta || []).length;
+  if (!res) g.push([10, "sonuç seçilmedi"]);
+  if (occ && !n) g.push([9, "fotoğraf yok"]);
+  if (occ && !str(r.report.kullaniciAdi)) g.push([8, "kullanan sorulmadı"]);
+  if (occ && !str(r.report.imzaDurumu)) g.push([7, "imza sorulmadı"]);
+  if (res === "Kısmen işgalli" && !str(r.report.kullanimAlani)) g.push([6, "alan ölçülmedi"]);
+  if (!r.saha.gps) g.push([5, "konum alınmadı"]);
+  if (res && !occ && !n) g.push([3, "fotoğraf yok"]);
+  if (r.saha.revisit?.required) g.push([2, `tekrar: ${r.saha.revisit.reason}`]);
+  return g;
 }
 
 /* ---------- yakınlık ve rota ---------- */
@@ -307,20 +423,37 @@ export function readPackage(x) {
   const places = [...new Set(properties.map(p => p.ilce).filter(Boolean))];
   return { id: String(x.packageId || `METS-${Date.now()}`), kind: "mets", name: x.scope?.neighborhood ? `${x.scope.neighborhood} (METS)` : `METS ${places.slice(0, 2).join(", ")}${places.length > 2 ? "…" : ""}`.trim(), info, createdAt: x.createdAt || "", loadedAt: new Date().toISOString(), properties };
 }
-/** Aynı paket yeniden yüklenirken telefonda eklenen KML'leri korur. */
+const noOf = p => [p.tasinmazNo, p.zeminId].map(v => String(v ?? "").trim()).filter(Boolean);
+const spot = p => p.parsel ? [p.ilce, p.mahalle].map(placeName).concat(String(p.ada ?? "").trim().replace(/^0+(?=\d)/, ""), String(p.parsel).trim().replace(/^0+(?=\d)/, "")).join("|") : "";
+/** Yeni listedeki her taşınmazın eski listedeki karşılığı: önce kimlik, sonra taşınmaz no, sonra ilçe+mahalle+ada+parsel (tekse). */
+export function matchLists(old, next) {
+  const id = new Map(), no = new Map(), at = new Map(), nextAt = new Map(), used = new Set(), out = new Map();
+  for (const o of old) { id.set(o.id, o); if (o.srcId) id.set(o.srcId, o); for (const n of noOf(o)) no.set(n, no.has(n) ? null : o); const k = spot(o); if (k) at.set(k, at.has(k) ? null : o); }
+  for (const p of next) { const k = spot(p); if (k) nextAt.set(k, (nextAt.get(k) || 0) + 1); }
+  const take = (p, o) => { if (o && !used.has(o) && !out.has(p)) { used.add(o); out.set(p, o); } };
+  for (const p of next) { const o = id.get(p.id); if (o && (!spot(o) || !spot(p) || spot(o) === spot(p))) take(p, o); }
+  for (const p of next) for (const n of noOf(p)) take(p, no.get(n));
+  for (const p of next) { const k = spot(p), o = k && nextAt.get(k) === 1 ? at.get(k) : null; if (o && !(noOf(o).length && noOf(p).length && !noOf(p).some(n => noOf(o).includes(n)))) take(p, o); }
+  return out;
+}
+/** Listeyi yeniler; telefondaki kayıtların bağlı olduğu kimlik ve elle eklenen KML korunur. */
 export function mergePackage(old, next) {
-  const by = new Map(old.properties.map(p => [p.id, p]));
-  for (const p of next.properties) { const o = by.get(p.id); if (o?.kml?.mobileAddedAt && geometry(o).length && !(geometry(p).length && !kmlNeedsReview(p))) { p.geometry = o.geometry; p.kml = o.kml; } }
-  const ids = new Set(next.properties.map(p => p.id));
-  next.dropped = old.properties.filter(p => !ids.has(p.id));
-  return { ...next, name: old.name, loadedAt: new Date().toISOString() };
+  const m = matchLists(old.properties, next.properties), kept = new Set([...m.values()].map(o => o.id)), taken = new Set(kept);
+  const properties = next.properties.map(p => {
+    const o = m.get(p), q = { ...p, srcId: p.srcId || p.id };
+    if (o) { q.id = o.id; if (o.kml?.mobileAddedAt && geometry(o).length && !(geometry(p).length && !kmlNeedsReview(p))) { q.geometry = o.geometry; q.kml = o.kml; } }
+    else { while (taken.has(q.id)) q.id += "+"; taken.add(q.id); }
+    return q;
+  });
+  return { ...next, id: old.id, exportId: next.kind === "mets" ? next.exportId || next.id : old.exportId, kind: next.kind === "mets" || old.kind === "mets" ? "mets" : "excel", name: old.name, loadedAt: new Date().toISOString(), properties, dropped: old.properties.filter(o => !kept.has(o.id)) };
 }
 export function kmlUpdates(pkg) {
-  return pkg.properties.filter(p => p.kml?.mobileAddedAt && geometry(p).length).map(p => ({ propertyId: p.id, key: p.key, il: p.il, ilce: p.ilce, mahalle: p.mahalle, ada: p.ada, parsel: p.parsel, zeminId: p.zeminId || "", tasinmazNo: p.tasinmazNo || "", geometry: geometry(p), kml: p.kml }));
+  return pkg.properties.filter(p => p.kml?.mobileAddedAt && geometry(p).length).map(p => ({ propertyId: p.srcId || p.id, key: p.key, il: p.il, ilce: p.ilce, mahalle: p.mahalle, ada: p.ada, parsel: p.parsel, zeminId: p.zeminId || "", tasinmazNo: p.tasinmazNo || "", geometry: geometry(p), kml: p.kml }));
 }
 /** Masaüstüne giden kayıt: v0.19/v0.20 sonuç dosyasıyla aynı alanlar (schemaVersion 4). */
-export function exportRecord(r, photos) {
-  const { signedText, ...saha } = r.saha;
+export function exportRecord(r, photos, p) {
+  const { signedText, dating, ...saha } = r.saha;
+  if (dating) saha.dating = dating.map(({ photoId, ...d }) => d);
   saha.photoMeta = (saha.photoMeta || []).map(({ id, ...m }) => m);
-  return { propertyId: r.propertyId, key: r.key, status: r.status, report: r.report, saha, photos, signature: r.signature, history: r.history };
+  return { propertyId: p?.srcId || r.propertyId, key: p?.key ?? r.key, status: r.status, report: r.report, saha, photos, signature: r.signature, history: r.history };
 }

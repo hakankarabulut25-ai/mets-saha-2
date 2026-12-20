@@ -20,7 +20,7 @@ textarea{resize:vertical;line-height:1.4}input:disabled,select:disabled,textarea
 .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.btns>*{flex:1 1 auto}
 
 /* üst ve alt */
-#v-list,#v-files{padding-bottom:calc(var(--tab) + 16px)}
+#v-list,#v-files,#v-work{padding-bottom:calc(var(--tab) + 16px)}
 .top{background:var(--ink);color:#fff;padding:calc(var(--st) + 8px) 16px 12px}
 .place{display:flex;flex-direction:column;align-items:flex-start;width:100%;border:0;background:none;color:inherit;padding:2px 30px 8px 0;text-align:left;position:relative}
 .place:active{background:none;opacity:.7}.place span{font-size:14px;font-weight:400;opacity:.85}.place b{font-size:22px;line-height:1.2}
@@ -88,6 +88,16 @@ dialog{border:0;border-radius:16px;padding:20px 18px 18px;width:calc(100% - 24px
 #toast{position:fixed;z-index:3000;left:16px;right:16px;bottom:calc(var(--tab) + 14px);margin:auto;width:fit-content;max-width:440px;padding:12px 16px;border-radius:12px;background:#0a1a20;color:#fff;opacity:0;pointer-events:none;transition:opacity .15s}#toast.on{opacity:1}body[data-view=rec] #toast{bottom:calc(var(--sb) + 112px)}
 #alarm{position:sticky;top:0;z-index:2500;background:var(--bad);color:#fff;padding:calc(var(--st) + 10px) 16px 12px;display:flex;flex-direction:column;gap:6px}#alarm button{color:var(--text);align-self:flex-start;border:0}
 #upd{position:fixed;z-index:1500;left:16px;right:16px;bottom:calc(var(--tab) + 10px);display:flex;align-items:center;justify-content:space-between;background:#fff;border:2px solid var(--ink);border-radius:12px;padding:6px 6px 6px 14px}body[data-view=rec] #upd{display:none}
-@media(min-width:700px){#v-list,#v-files,#v-rec{max-width:720px;margin:auto}.act-bar{max-width:720px;margin:auto}}
+@media(min-width:700px){#v-list,#v-files,#v-work,#v-rec{max-width:720px;margin:auto}.act-bar{max-width:720px;margin:auto}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 body[data-view=map] #toast{bottom:auto;top:calc(var(--st) + 116px);left:10px;right:72px;margin:0}
+
+/* v2.1 */
+.warnbar{width:100%;border:0;border-radius:0;background:#fff0c2;color:#4a3500;justify-content:flex-start;text-align:left;font-size:15px}
+.prev{background:#eaf2fb}.prev p{margin-bottom:4px}#diff ul{margin:4px 0;padding-left:20px}.big-l{font-size:18px;margin-top:24px;border-top:1px solid #dfe6e7;padding-top:16px}.pcard{background:#eef2f1;border-radius:10px;padding:6px 12px}
+.line{list-style:none;margin:12px 0;padding:0 0 0 14px;border-left:3px solid var(--line)}.line li{position:relative;padding:6px 48px 6px 8px;min-height:44px}.line li:before{content:"";position:absolute;left:-23px;top:12px;width:12px;height:12px;border-radius:50%;border:2px solid #fff;background:#8fa1a7}.line .var:before{background:var(--bad)}.line .yok:before{background:var(--done)}.line span{display:block;font-size:15px;color:var(--dim)}.line button{position:absolute;right:0;top:2px;min-height:44px;width:44px;padding:0;border:0;background:none;font-size:22px}.find{background:#eef2f1;border-radius:10px;padding:10px 12px}
+.photos .re{position:static;width:100%;height:auto;min-height:44px;font-size:14px;padding:6px 2px;border-radius:8px;border:1.5px solid var(--line);margin-top:4px}.photos.old img{opacity:.85}.photos span{display:block;color:var(--dim)}
+.due{width:100%;justify-content:space-between;text-align:left;gap:10px;border-width:0 0 1px;border-radius:0;padding:10px 2px;font-weight:400}.due span{font-size:15px}.due span:last-child{text-align:right;flex:none}.due b{display:block;font-size:17px}.due small{display:block;color:var(--dim);font-size:14px}.due.late{box-shadow:inset 5px 0 var(--bad);padding-left:14px}.due.late span:last-child{color:var(--bad)}.due.soon{box-shadow:inset 5px 0 #e0a100;padding-left:14px}
+#cam{position:fixed;inset:0;z-index:4000;background:#000;color:#fff}#cam video,#cam img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}#cam img{pointer-events:none}#cam p{position:absolute;left:16px;right:16px;top:calc(var(--st) + 12px);text-align:center;text-shadow:0 0 4px #000;font-weight:600}#cam>div{position:absolute;inset:auto 0 0;padding:10px 16px calc(var(--sb) + 14px);background:#000a}#cam input{width:100%;min-height:36px;accent-color:#fff}#cam button:not(.main){color:var(--text)}
+#dlg .link{margin-right:14px}
+.pl span{white-space:nowrap}input[type=range]:not([type=checkbox]){-webkit-appearance:auto;appearance:auto;border:0;background:none;padding:0}

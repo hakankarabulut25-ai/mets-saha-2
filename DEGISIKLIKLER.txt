@@ -1,0 +1,17 @@
+METS Saha 2.1.0 (20.12.2026)
+
+DÜZELTİLENLER
+- Yazım düzeltmesi tespit tarihini değiştirmez; yeni yıl için ayrı "Yeni dönem tespiti" vardır.
+- Durum aynı kalan yılların tespiti de geçmişte durur.
+- Fotoğrafsız Excel "aktarıldı" sayılmaz; liste silerken fotoğrafı alınmamış tespitler uyarılır.
+- 50 metreden kaba konum sorulmadan kaydedilmez; kamera dönüşünde donan GPS yeniden başlatılır.
+- Aynı taşınmazlar yeni pakette gelirse liste ikiye bölünmez, kayıtlar korunur.
+- Büyük yedek yaklaşık 60 MB'lik parçalara bölünür; her parça tek başına açılır.
+
+EKLENENLER
+- Geçmişe bak, yok/var bulguları, başlangıç tarihinin dayanağı, kullananın beyanı
+- Yeni dönem tespiti, geçen seferden farkı, aynı yerden fotoğraf
+- Süre takibi (Yönetmelik 85/1, 86/1-2, 87/1) ve takvim dosyası
+- Kişi kartları, adını vermeyen kişi, hak soruları
+- İşler bölümü, Köyden çıkıyorum, Word tutanak taslağı (Ek-8 formu değildir)
+- ZIP'teki fotoğraflara çekim saati ve konum (EXIF)

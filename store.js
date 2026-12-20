@@ -1,4 +1,5 @@
 // METS Saha 2 — telefondaki veri deposu. Her kayıt ve her fotoğraf ayrı saklanır.
+import { photoIds } from "./core.js";
 const DB = "mets-saha-2", STORES = ["packages", "records", "photos", "kv"];
 let db = null, chain = Promise.resolve();
 const req = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -57,7 +58,7 @@ export async function saveRecords(pkgId, list, { add = [], remove = [] } = {}) {
   list.forEach((r, i) => { r.rev = copies[i].rev; });
 }
 export const deletePackage = pkgId => write(async s => {
-  for (const r of await req(s.records.getAll(range(pkgId)))) for (const m of r.saha?.photoMeta || []) if (m.id) s.photos.delete(m.id);
+  for (const r of await req(s.records.getAll(range(pkgId)))) for (const id of photoIds(r)) s.photos.delete(id);
   s.records.delete(range(pkgId));
   s.packages.delete(pkgId);
 });

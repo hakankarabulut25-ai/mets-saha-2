@@ -1,4 +1,4 @@
-METS SAHA 2.0.0 — iPhone'a kurulum
+METS SAHA 2.1.0 — iPhone'a kurulum
 
 KURULUM (bir kez)
 1. GitHub'da YENİ bir depo açın (örnek ad: mets-saha-2). Eski METS Saha deposuna dokunmayın.
@@ -14,6 +14,7 @@ Eski program ve kayıtları yerinde kalır.
 KULLANIM
 Dosyalar > Dosya ekle: METS paketi, Excel (.xlsx), KML/KMZ veya yedek. Türünü program anlar.
 Yazdıklarınız kendiliğinden kaydedilir. Her saha günü sonunda Dosyalar > Yedek al deyin.
+Yedek birden çok parça çıkarsa hepsini saklayın; geri yüklerken hepsini ekleyin.
 
 KİŞİSEL VERİ
 GitHub'a yalnız bu program dosyalarını yükleyin. Saha paketi, Excel, yedek ve sonuç dosyalarını yüklemeyin.

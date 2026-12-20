@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://tile.openstreetmap.org; connect-src 'self'; media-src 'self' blob: mediastream:; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="theme-color" content="#12303b">
 <meta name="color-scheme" content="light only">
 <meta name="format-detection" content="telephone=no">
@@ -28,12 +28,14 @@
     <div id="mapSide"></div>
     <div id="mapCard"></div>
   </section>
+  <section id="v-work" class="view" hidden></section>
   <section id="v-files" class="view" hidden></section>
   <section id="v-rec" class="view" hidden></section>
 </main>
 <nav id="tabs" aria-label="Ana menü">
   <a href="#/liste" data-tab="list"><svg viewBox="0 0 24 24"><path d="M4 6h3M4 12h3M4 18h3M10 6h10M10 12h10M10 18h10"/></svg>Parseller</a>
   <a href="#/harita" data-tab="map"><svg viewBox="0 0 24 24"><path d="M4 8l6-3 5 2 5-2v11l-6 3-5-2-5 2zM10 5v12M15 7v12"/></svg>Harita</a>
+  <a href="#/isler" data-tab="work"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>İşler<i id="workDot" hidden></i></a>
   <a href="#/dosya" data-tab="files"><svg viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M4 16v4h16v-4"/></svg>Dosyalar<i id="filesDot" hidden></i></a>
 </nav>
 <div id="toast" role="status" aria-live="polite"></div>
