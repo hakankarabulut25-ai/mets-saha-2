@@ -1,51 +1,34 @@
-METS Saha 2.2.0 — Test Raporu
+METS Saha 2.2.1 — Test Raporu
 =============================
 Ortam: Node.js v18.20.4 (tarayıcısız komut satırı)
 
 ÇALIŞTIRILAN TESTLER (GEÇTİ)
 -----------------------------
 1. Sözdizimi denetimi (node --check):
-   - core.js: OK
-   - store.js: OK
-   - excel.js: OK
-   - docx.js: OK
-   - exif.js: OK
-   - zip.js: OK
-   - app.js: OK
-   - sw.js: OK
+   - core.js, store.js, excel.js, docx.js, exif.js, zip.js, app.js, sw.js: OK
 
-2. Otomatik birim testleri (test_220.mjs — 9/9 PASS):
-   - VERSION === "2.2.0": PASS
-   - parseExcelDate (seri tarih 45658 -> 2025-01-01, gg.aa.yyyy, yyyy-aa-gg,
-     bozuk tarih bad:true, boş tarih): PASS
-   - rowsToContracts (sütun tahmini, tarih dönüşümü, bozuk tarih "kontrol edin"
-     uyarısı): PASS
-   - matchContract (taşınmaz no önceliği, tekil placeName eşleşmesi, belirsiz
-     satır reddi, bulunamayan): PASS
-   - contractState / hasActiveContract / mergeContracts (süresi dolmuş, bitişsiz,
-     süren, tekrarlı satır eleme): PASS
-   - mergePackage (contracts, hazinePayi ve mobileAddedAt'li KML holes korunması):
-     PASS
-   - parseShare ("Tam", "1/1", "1/2", "300/1200" geçerli; "0/2", "3/2" ve sayı
-     45658 geçersiz/uyarılı): PASS
-   - validate() (süren sözleşme uyarısı, rights.share="Evet" boş pay uyarısı,
-     aynı TCKN / farklı ad kart uyuşmazlık uyarısı, rightsIssues): PASS
-   - carryOver() (yeni dönemde hazinePayi taşınması): PASS
+2. Mantık ve birim testleri (test_221.mjs — 10/10 PASS):
+   - VERSION === "2.2.1" (core.js ve sw.js): PASS
+   - matchContract: taşınmaz no yokken eksik mahalle/ada/parsel -> incomplete: PASS
+   - matchContract: taşınmaz no ile konum çelişkisi -> conflict ("taşınmaz no çelişiyor"): PASS
+   - validate(): saha.idCheck HATA olarak döner (tamamlamayı engeller): PASS
+   - validate(): geçersiz p.hazinePayi (r.saha.hazinePayi boş olsa bile) uyarır: PASS
+   - Kanıt 1: Ali kartlı, numarasız kayıt -> "Veli" -> hemen bağsız: PASS
+   - Kanıt 2: Ad değişir, Vazgeç -> ad/numara/adres/personId/desc geri + touch(): PASS
+   - Kanıt 3: Ad değişir, change gelmeden çıkılır -> bağsız, idCheck dolu, validate hata: PASS
+   - Kanıt 4: "Aynı kişi" ve "Başka biri" akışları: PASS
+   - Kanıt 5: Eşleşmeyen sözleşme listesi eski sözleşmelere dokunmaz: PASS
 
 3. ZIP paket doğrulama:
-   - Kök dizinde index.html ve tüm kaynak dosyaları Python zipfile ile paketlenir.
+   - Kök dizinde index.html ve .nojekyll dahil tüm dosyalar doğrulandı.
 
 DENENMEDİ (TARAYICI / GERÇEK CİHAZ GEREKTİRİR)
 ----------------------------------------------
-- Gerçek tarayıcıda / iPhone Safari'de kullaniciAdi change olayı ile ask()
-  penceresinin ("Başka biri" / "Aynı kişi, yazım düzeltmesi" / kapatma) etkileşimli
-  testi.
-- Gerçek .xlsx sözleşme dosyası yükleme, sütun değiştirme, "Ekle" / "Öncekilerin
-  yerine koy" seçimi ve arayüz ön izlemesi.
-- Harita üzerinde süren sözleşmeli parselin toplu "Boş" işleminden reddedilmesi.
-- "Bu mahallenin Word dosyası" ile >20 parselli parçalama, fotoğraflı/fotoğrafsız
-  DOCX üretimi ve Microsoft Word / LibreOffice görünüm kontrolü.
-- Gerçek iPhone Safari çevrimdışı (Service Worker 2.2.0) güncelleme ve 2.1.2
-  verisiyle IndexedDB geçiş testi.
-- Fotoğraf ekleme/kota hatası sırasında touch() / dirty geri alma davranışının
-  tarayıcıda canlı testi.
+- Gerçek tarayıcıda / iPhone Safari'de IndexedDB ile ad değişimi sonrası geri
+  kaydırma, uygulamayı kapatıp açma ve #who üzerindeki idCheck düğmelerinin canlı testi.
+- Gerçek .xlsx sözleşme listesiyle "yerine koy" onay penceresi ve putPackage
+  hatası sırasında bellek geri alma testi.
+- Mahalle Word'ünde >20 parselli parçalamada ilk parçada "Hayır / kapat" seçip
+  sonraki parçanın açılmadığının canlı testi.
+- Excel ve Word çıktısında geçersiz Hazine Payı'nın görsel kontrolü.
+- Service Worker 2.2.1 güncelleme ve GitHub Pages (.nojekyll) yayın testi.

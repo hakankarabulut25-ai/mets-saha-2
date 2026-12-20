@@ -1,7 +1,7 @@
 // METS Saha 2 — çekirdek: biçimler, alan/mesafe hesabı, KML, doğrulama, METS dosya biçimi.
 // Bu dosya ekrana dokunmaz; bütün hesaplar burada durur.
 
-export const VERSION = "2.2.0";
+export const VERSION = "2.2.1";
 export const MAX_PHOTOS = 12;
 export const RESULTS = ["Boş-kullanılmıyor", "İşgalli", "Kısmen işgalli", "Kamu kullanımında", "Sınır ihtilafı", "Yerinde tespit edilemedi"];
 export const OCCUPIED = ["İşgalli", "Kısmen işgalli"];
@@ -95,14 +95,24 @@ export function mergeContracts(existing = [], incoming = [], mode = "add") {
 }
 export function matchContract(row, props) {
   const tn = str(row.tasinmazNo);
+  const ilce = placeName(row.ilce), mah = placeName(row.mahalle), ada = str(row.ada), parsel = str(row.parsel);
   if (tn) {
     const hit = props.filter(p => [p.zeminId, p.tasinmazNo].some(v => v && str(v) === tn));
     if (hit.length === 1) return { status: "matched", p: hit[0], method: "tasinmazNo" };
     if (hit.length > 1) return { status: "ambiguous", items: hit, method: "tasinmazNo" };
+    // taşınmaz no ile eşleşmedi; konumla çelişiyor mu kontrol et
+    if (mah && ada && parsel) {
+      const loc = props.filter(p => same(p.parsel, parsel) && same(p.ada, ada) && (!ilce || placeName(p.ilce) === ilce) && placeName(p.mahalle) === mah);
+      if (loc.length && loc.some(p => { const ptn = [p.zeminId, p.tasinmazNo].filter(Boolean).map(str); return ptn.length && !ptn.includes(tn); })) {
+        return { status: "conflict", items: loc, reason: "taşınmaz no çelişiyor" };
+      }
+      if (loc.length === 1) return { status: "matched", p: loc[0], method: "ilce-mahalle-ada-parsel" };
+      if (loc.length > 1) return { status: "ambiguous", items: loc, method: "ilce-mahalle-ada-parsel" };
+    }
+    return { status: "missing", items: [] };
   }
-  if (!str(row.parsel)) return { status: "missing", items: [] };
-  const ilce = placeName(row.ilce), mah = placeName(row.mahalle);
-  const hit = props.filter(p => same(p.parsel, row.parsel) && (!str(row.ada) || same(p.ada, row.ada)) && (!ilce || placeName(p.ilce) === ilce) && (!mah || placeName(p.mahalle) === mah));
+  if (!mah || !ada || !parsel) return { status: "incomplete", items: [], reason: "eksik bilgi" };
+  const hit = props.filter(p => same(p.parsel, parsel) && same(p.ada, ada) && (!ilce || placeName(p.ilce) === ilce) && placeName(p.mahalle) === mah);
   if (hit.length === 1) return { status: "matched", p: hit[0], method: "ilce-mahalle-ada-parsel" };
   return { status: hit.length ? "ambiguous" : "missing", items: hit };
 }
@@ -403,8 +413,10 @@ export function validate(p, r, photoCount, people = []) {
     if (!q.contract || !q.share || !q.building) warnings.push("Sözleşme, paydaşlık ve yapı soruları yanıtlanmadı");
     if (hasActiveContract(p)) warnings.push("Bu parselde süren sözleşme görünüyor; kontrol edin");
     if (q.share === "Evet" && !shareOf(p, r)) warnings.push("Taşınmazda pay var ama Hazine payı boş");
-    if (typeof r.saha.hazinePayi === "number" || (r.saha.hazinePayi && !parseShare(r.saha.hazinePayi).ok)) warnings.push(`Hazine payı: ${parseShare(r.saha.hazinePayi).warn}`);
+    const rawSh = r.saha.hazinePayi !== undefined && r.saha.hazinePayi !== "" ? r.saha.hazinePayi : p.hazinePayi;
+    if (typeof rawSh === "number" || (rawSh && !parseShare(rawSh).ok)) warnings.push(`Hazine payı: ${parseShare(rawSh).warn}`);
     const kid = str(rep.kullaniciKimlik).replace(/\s/g, "");
+    if (r.saha.idCheck) errors.push(`T.C. no önceki kişiye (${r.saha.idCheck}) ait olabilir`);
     if (kid && Array.isArray(people) && people.length) {
       const card = people.find(x => x.kimlik && str(x.kimlik) === kid);
       if (card && upper(card.name) !== upper(rep.kullaniciAdi)) warnings.push(`Bu numara başka bir adla kayıtlı: ${card.name}`);

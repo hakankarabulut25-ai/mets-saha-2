@@ -1,3 +1,48 @@
+METS Saha 2.2.1 (2.2.0 tarayıcı testi düzeltmeleri)
+====================================================
+1. Kişi bağı (app.js, core.js)
+   - input olayında karta bağlı kullaniciAdi değişince ilk değişiklikte
+     cur.prevPerson = {id, name, kimlik, adres, desc} saklanır; personId ve
+     personDesc hemen silinir ve renderWho() çağrılır.
+   - Önceki kişide numara veya adres varsa saha.idCheck = prevPerson.name
+     hemen yazılır (uygulama change gelmeden kapanırsa da kaybolmaz).
+   - change olayında: numara ve adres boşsa sormadan bağsız kalır; doluysa
+     "Başka biri" / "Aynı kişi, yazım düzeltmesi" / "Vazgeç" sorulur.
+     "Vazgeç" ad, numara, adres, personId ve desc'i eski haline getirir ve
+     touch() çağırır. Sonda prevPerson = null yapılır.
+   - idCheck varken linkPerson() kart açmaz ve bağlamaz; validate() bunu
+     UYARI değil HATA sayar ("T.C. no önceki kişiye (…) ait olabilir").
+   - Kayıt yeniden açıldığında idCheck varsa #who alanında aynı soru
+     düğmelerle gösterilir. Numara elle değişirse veya applyPerson() ile kart
+     seçilirse idCheck silinir.
+   - applyPerson, sameAsBefore, reopen ve startRound prevPerson'ı sıfırlar.
+
+2. Sözleşme eşleştirme (core.js matchContract)
+   - Taşınmaz no yoksa mahalle, ada ve parsel birlikte dolu olmalı; eksikse
+     bağlanmaz ve "eksik bilgi" olarak raporlanır. İlçe boşsa yalnız tek
+     adaya uyuyorsa bağlanır.
+   - Satırda taşınmaz no varsa ve konumla bulunan parselin farklı bir taşınmaz
+     no'su varsa bağlanmaz, "taşınmaz no çelişiyor" olarak raporlanır.
+
+3. "Öncekilerin yerine koy" (app.js addContractsFile)
+   - Önce tüm satırlar eşleştirilir; hiç satır bağlanmadıysa mevcut
+     sözleşmeler değiştirilmez.
+   - Bağlandıysa yerine koymadan önce "X parselin eski sözleşmesi silinecek"
+     onayı alınır.
+   - putPackage hata verirse bellekteki p.contracts değerleri eski haline döner.
+
+4. Hazine Payı
+   - parseShare geçersizse Word'de "(BOŞ – TAMAMLANACAK)", Excel'de boş yazılır.
+   - validate() geçersiz payı p.hazinePayi'den gelse de uyarır.
+
+5. Mahalle Word'ü
+   - deliver() "Hayır / kapat" dönerse sonraki parçaya geçmeden durur.
+
+6. Paket ve sürüm
+   - .nojekyll dosyası ZIP köküne geri kondu.
+   - core.js ve sw.js VERSION = "2.2.1".
+
+
 METS Saha 2.2.0 (2.1.2 tabanı üzerine)
 ========================================
 1. Ad değişince eski T.C. No kalmasın

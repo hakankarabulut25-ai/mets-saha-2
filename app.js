@@ -315,7 +315,7 @@ let urls = [], saveT = null;
 const locked = () => cur?.r.status === "completed";
 function openRecord(p) { showIdFull = false;
   const r = structuredClone(recOf(p) || C.newRecord(p)); r.rounds ||= []; r.history ||= [];
-  cur = { p, r, base: structuredClone(r), dirty: false, lastAdi: C.str(r.report.kullaniciAdi), lastPid: r.saha.personId || "" };
+  cur = { p, r, base: structuredClone(r), dirty: false, lastAdi: C.str(r.report.kullaniciAdi), lastPid: r.saha.personId || "", prevPerson: null };
   renderRecord();
 }
 const opt = (name, v, on) => `<button type="button" class="opt" data-act="opt" data-name="${name}" data-v="${esc(v)}" aria-pressed="${on}">${esc(v)}</button>`;
@@ -441,7 +441,7 @@ async function completeRecord() {
 async function reopen() {
   if (!await confirmBox("Yazım düzeltmesi mi?", `Yalnız yanlış yazılanı düzeltmek içindir; tespit tarihi (${C.fmtDate(cur.r.saha.completedAt, false)}) değişmez.\n\nParsele yeniden gittiyseniz geri dönüp “Yeni dönem tespiti”ni seçin.`, "Düzeltmeye aç")) return;
   const r = cur.r; C.pushHistory(r, C.snapshot(r)); r.status = "draft"; r.saha.reopenedAt = r.saha.updatedAt = nowIso();
-  await flush({}); cur.base = structuredClone(r); renderRecord();
+  await flush({}); cur.base = structuredClone(r); cur.prevPerson = null; renderRecord();
 }
 /* fotoğraf */
 async function toJpeg(src, max, q) {
@@ -513,14 +513,14 @@ function roundBox(p, r) {
 }
 async function startRound() {
   if (!await confirmBox("Yeni dönem tespiti başlasın mı?", `${C.dayText(C.tespitDay(cur.r))} tarihli tespit fotoğrafı, konumu ve imzasıyla aynen saklanır. Yeni tespit boş delillerle başlar.${C.isDue(cur.r) ? "" : "\n\nSon tespitin üzerinden henüz bir yıl geçmedi."}`, "Başlat")) return;
-  cur.r = C.newRound(cur.r); cur.base = structuredClone(cur.r); await flush({}); renderRecord(); scrollTo(0, 0);
+  cur.r = C.newRound(cur.r); cur.base = structuredClone(cur.r); cur.prevPerson = null; await flush({}); renderRecord(); scrollTo(0, 0);
 }
 async function cancelRound() {
   const r = cur.r, old = r.rounds.at(-1), drop = C.photoIds({ saha: r.saha }).filter(id => !C.photoIds({ saha: {}, rounds: r.rounds }).includes(id));
   if (!await confirmBox("Yeni dönemden vazgeçilsin mi?", `Bu dönemde yazdıklarınız${drop.length ? ` ve ${drop.length} fotoğraf` : ""} silinir, ${C.dayText(C.tespitDay(old))} tarihli tespit geri gelir.`, "Vazgeç ve eskiye dön", "danger", "Devam et")) return;
   const { id, ...o } = old; cur.r = { ...r, ...structuredClone(o), rounds: r.rounds.slice(0, -1) }; cur.r.saha.updatedAt = nowIso(); cur.dirty = false; await store([cur.r], { remove: drop }); cur.base = structuredClone(cur.r); renderRecord();
 }
-function sameAsBefore() { C.carryOver(cur.r); touch(); renderRecord(); toast("Geçen dönemin bilgileri getirildi. Değişeni düzeltin; konum ve fotoğrafı yenileyin.", 5000); }
+function sameAsBefore() { C.carryOver(cur.r); cur.prevPerson = null; touch(); renderRecord(); toast("Geçen dönemin bilgileri getirildi. Değişeni düzeltin; konum ve fotoğrafı yenileyin.", 5000); }
 /* tarih bulguları */
 const wayback = p => { const c = C.centroid(C.geometry(p)), z = Math.max(15, Math.min(19, Math.round(19.2 - Math.log2(Math.sqrt(C.polygonArea(C.geometry(p))) / 60)))); return `https://livingatlas.arcgis.com/wayback/#mapCenter=${c[0].toFixed(5)}%2C${c[1].toFixed(5)}%2C${z}&mode=explore`; };
 const earth = p => { const c = C.centroid(C.geometry(p)); return `https://earth.google.com/web/@${c[1].toFixed(6)},${c[0].toFixed(6)},0a,${Math.round(Math.max(300, Math.sqrt(C.polygonArea(C.geometry(p))) * 4))}d,35y,0h,0t,0r`; };
@@ -566,7 +566,7 @@ const trKey = v => C.upper(v).replace(/\s+/g, " ");
 const cardsOf = id => everyRec().filter(e => e.r.saha?.personId === id && C.occupantIn(e.r.report));
 const savePeople = () => S.kvSet("people", people);
 function renderWho() {
-  const b = $("#who"); if (!b || !cur) return; if (locked()) { b.innerHTML = cur.r.saha.personId && people.some(x => x.id === cur.r.saha.personId) ? `<button type="button" class="link" data-act="person" data-id="${esc(cur.r.saha.personId)}">Kişi kartı</button>` : ""; return; }
+  const b = $("#who"); if (!b || !cur) return; const idc = cur.r.saha.idCheck; if (!locked() && idc) { b.innerHTML = `<div class="cbox"><b class="bad">T.C. no önceki kişiye (${esc(idc)}) ait olabilir</b><div class="btns"><button type="button" class="main" data-act="idCheckOther">Başka biri</button><button type="button" data-act="idCheckSame">Aynı kişi, yazım düzeltmesi</button></div></div>`; return; } if (locked()) { b.innerHTML = cur.r.saha.personId && people.some(x => x.id === cur.r.saha.personId) ? `<button type="button" class="link" data-act="person" data-id="${esc(cur.r.saha.personId)}">Kişi kartı</button>` : ""; return; }
   const x = people.find(q => q.id === cur.r.saha.personId), n = x ? cardsOf(x.id).filter(e => e.r.propertyId !== cur.r.propertyId).length : 0, q = trKey(C.str(cur.r.report.kullaniciAdi)), sug = !x && q.length > 1 ? people.filter(y => !y.unknown && trKey(y.name).includes(q)).slice(0, 3) : [];
   b.innerHTML = x ? `<p class="pcard"><b>${esc(x.name)}</b>${x.desc ? ` ${esc(x.desc)}` : ""}${n ? ` · ${n} parselde daha` : ""} <button type="button" class="link" data-act="person" data-id="${esc(x.id)}">Kartı aç</button></p>` : `<div class="btns">${people.length ? '<button type="button" data-act="pickWho">Kayıtlı kişiden seç</button>' : ""}<button type="button" data-act="unkWho">Adını vermedi</button></div>${sug.length ? `<p class="lbl">Bu kişi mi?</p><div class="opts">${sug.map(y => `<button type="button" class="opt" data-act="sugWho" data-id="${esc(y.id)}">${esc(y.name)}${y.kimlik ? ` ${mask(y.kimlik)}` : ""}</button>`).join("")}</div>` : ""}`;
 }
@@ -584,7 +584,7 @@ function applyPerson(x) {
     kid.value = showIdFull || !raw ? raw : C.maskId(raw);
     kid.readOnly = !showIdFull && !!raw;
   }
-  cur.lastAdi = C.str(r.report.kullaniciAdi); cur.lastPid = r.saha.personId || "";
+  delete r.saha.idCheck; cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi); cur.lastPid = r.saha.personId || "";
   touch(); renderWho(); renderOcc(); renderSign();
 }
 async function pickPerson() {
@@ -599,7 +599,7 @@ async function unknownPerson() {
 }
 /** Elle yazılan kişiyi karta bağlar: yalnız kimlik no aynıysa var olan kart kullanılır, ad benzerliği yetmez. */
 async function linkPerson() {
-  if (!cur || locked()) return; const { r } = cur, rep = r.report, name = C.str(rep.kullaniciAdi); if (!name || !C.OCCUPIED.includes(C.str(rep.tespitSonucu))) return;
+  if (!cur || locked() || cur.r.saha.idCheck) return; const { r } = cur, rep = r.report, name = C.str(rep.kullaniciAdi); if (!name || !C.OCCUPIED.includes(C.str(rep.tespitSonucu))) return;
   const no = C.str(rep.kullaniciKimlik), ok = C.validTckn(no) || C.validVkn(no); let x = people.find(q => q.id === r.saha.personId);
   if (!x) { const hit = ok ? people.find(q => q.kimlik === no) : null; if (hit && C.placeName(hit.name) !== C.placeName(name)) return; x = hit; if (!x) { x = { id: uuid(), name, kimlik: no, adres: C.str(rep.kullaniciAdres), desc: "", at: nowIso() }; people.push(x); } r.saha.personId = x.id; cur.lastAdi = name; cur.lastPid = x.id; touch(); }
   else if (!x.unknown) { if (!x.kimlik && no) x.kimlik = no; if (!x.adres && C.str(rep.kullaniciAdres)) x.adres = C.str(rep.kullaniciAdres); }
@@ -695,6 +695,7 @@ async function sketch(p, r) {
 async function docImage(id, caption) { const x = await readPhoto({ id }); if (!x) return null; const b = await toJpeg(x, 1000, .72), u = URL.createObjectURL(b), im = new Image(); im.src = u; await im.decode(); const o = { data: new Uint8Array(await b.arrayBuffer()), ext: "jpg", w: im.naturalWidth, h: im.naturalHeight, maxH: 8.5, caption }; URL.revokeObjectURL(u); return o; }
 async function buildDoc(items, person, opts = {}) {
   const EMPTY = "(BOŞ – TAMAMLANACAK)", V = v => C.str(v) ? C.str(v) : { t: EMPTY, color: "B3261E", b: true }, B = [], at = new Date();
+  const validShare = (p, r) => { const v = C.shareOf(p, r), sh = C.parseShare(v); return sh.ok && !sh.empty ? v : ""; };
   B.push({ p: "TASLAK", b: true, center: true, color: "B3261E" }, { p: person ? "FUZULİ ŞAGİL DOSYASI" : "TAŞINMAZ TESPİT BİLGİLERİ", b: true, center: true, size: 15 }, { p: "Saha kayıtlarından hazırlanmıştır. Resmî Taşınmaz Tespit Tutanağı (Ek-8) formu yerine geçmez; bilgiler kontrol edilip forma aktarılmalıdır.", center: true, size: 9 });
   if (person) {
     B.push({ labels: true, widths: [1, 2.4], table: [["Adı soyadı / unvanı", V(person.unknown ? "" : person.name)], ["T.C. / Vergi no", V(person.kimlik)], ["Adres / iletişim", V(person.adres)], ...(person.desc ? [["Tarif", person.desc]] : [])] });
@@ -702,13 +703,13 @@ async function buildDoc(items, person, opts = {}) {
     B.push({ h: "Kullandığı taşınmazlar", level: 2 }, { head: true, widths: [1.5, 1, 1.1, 1.1, 1.2, 1.9], table: [["Mahalle", "Ada/Parsel", "Yüzölçümü (m²)", "Kullanılan (m²)", "Amaç", "Ecrimisil dönemi"], ...items.map(({ p, r }) => { const d = C.period(r); return [p.mahalle, label(p), p.yuzolcumu, V(r.report.kullanimAlani), V(r.report.kullanimAmaclari), d ? `${C.dayText(d.start)} – ${C.dayText(d.end)}${d.cut ? " (5 yıl sınırı)" : ""}` : { t: "Başlangıç veya tespit tarihi yok", color: "B3261E" }]; }), ["Toplam", "", "", { t: C.fmtArea(tot), b: true }, "", ""]] });
   } else if (opts.place) {
     B.push({ p: `${opts.place}${opts.part ? ` · Bölüm ${opts.part[0]}/${opts.part[1]}` : ""} · ${items.length} tamamlanmış tespit${opts.drafts ? ` (${opts.drafts} taslak bu dosyaya girmedi)` : ""}.`, center: true, size: 10 });
-    B.push({ h: "Özet tablo", level: 2 }, { head: true, widths: [1.05, 1.1, 1.35, .95, .85, 1.45, .9], table: [["Ada/Parsel", "Sonuç", "Kullanan", "Kullanılan (m²)", "Hazine payı", "Ecrimisil dönemi", "Son gün"], ...items.map(({ p, r }) => { const pr = C.period(r), dl = C.deadline(r), occ = C.OCCUPIED.includes(C.str(r.report.tespitSonucu)); return [label(p), C.str(r.report.tespitSonucu) || "—", occ ? C.str(r.report.kullaniciAdi) || "—" : "—", occ ? C.str(r.report.kullanimAlani) || "—" : "—", C.shareOf(p, r) || "—", occ && pr ? `${C.dayText(pr.start)} – ${C.dayText(pr.end)}` : "—", dl ? C.dayText(dl.due) : "—"]; })] });
+    B.push({ h: "Özet tablo", level: 2 }, { head: true, widths: [1.05, 1.1, 1.35, .95, .85, 1.45, .9], table: [["Ada/Parsel", "Sonuç", "Kullanan", "Kullanılan (m²)", "Hazine payı", "Ecrimisil dönemi", "Son gün"], ...items.map(({ p, r }) => { const pr = C.period(r), dl = C.deadline(r), occ = C.OCCUPIED.includes(C.str(r.report.tespitSonucu)); return [label(p), C.str(r.report.tespitSonucu) || "—", occ ? C.str(r.report.kullaniciAdi) || "—" : "—", occ ? C.str(r.report.kullanimAlani) || "—" : "—", V(validShare(p, r)), occ && pr ? `${C.dayText(pr.start)} – ${C.dayText(pr.end)}` : "—", dl ? C.dayText(dl.due) : "—"]; })] });
   }
   for (const [n, { p, r }] of items.entries()) {
     const s = r.saha, rep = r.report, occ = C.OCCUPIED.includes(C.str(rep.tespitSonucu)), q = s.rights || {}, b = C.bracket(C.datingOf(r)), o = C.previous(r), c = C.changes(r), pr = C.period(r), v = C.validate(p, r, (s.photoMeta || []).length, people);
     B.push({ h: `${[p.mahalle, p.ilce].filter(Boolean).join(", ")} – ${p.ada || "—"} ada ${p.parsel || "—"} parsel`, level: 1, breakBefore: !!person || !!opts.place || n > 0 });
     if (r.status !== "completed") B.push({ p: "Bu tespit henüz tamamlanmadı (taslak kayıt).", b: true, color: "B3261E" });
-    B.push({ labels: true, widths: [1, 2.4], table: [["Taşınmaz", [p.il, p.ilce, p.mahalle].filter(Boolean).join(" / ")], ["Yüzölçümü / cinsi", [p.yuzolcumu && `${p.yuzolcumu} m²`, p.cinsi].filter(Boolean).join(" · ")], ["Taşınmaz no", p.tasinmazNo || p.zeminId || "—"], ["Hazine payı", C.shareOf(p, r) || "—"], ["Tespit tarihi", s.completedAt ? C.fmtDate(s.completedAt) : V("")], ["Tespit sonucu", V(rep.tespitSonucu)],
+    B.push({ labels: true, widths: [1, 2.4], table: [["Taşınmaz", [p.il, p.ilce, p.mahalle].filter(Boolean).join(" / ")], ["Yüzölçümü / cinsi", [p.yuzolcumu && `${p.yuzolcumu} m²`, p.cinsi].filter(Boolean).join(" · ")], ["Taşınmaz no", p.tasinmazNo || p.zeminId || "—"], ["Hazine payı", V(validShare(p, r))], ["Tespit tarihi", s.completedAt ? C.fmtDate(s.completedAt) : V("")], ["Tespit sonucu", V(rep.tespitSonucu)],
       ...(occ ? [["İşgalci", V(rep.kullaniciAdi)], ...(person ? [] : [["T.C. / Vergi no", V(rep.kullaniciKimlik)], ["Adres / iletişim", V(rep.kullaniciAdres)]]), ["Kullanım amacı", V(rep.kullanimAmaclari)], ["İşgale konu alan (m²)", C.str(rep.kullanimAlani) ? `${C.str(rep.kullanimAlani)}${s.occupationAreaM2 ? ` (telefonda çizilen yaklaşık alan ${C.fmtArea(s.occupationAreaM2)} m²)` : ""}` : V("")], ["İşgal başlangıcı", C.dayText(C.str(rep.baslangicTarihi)) || V("")], ["Tarihin dayanağı", V(s.startBasis)], ...(b && b.findings > 1 ? [["Bulgulara göre", C.bracketText(b)]] : []), ...(pr ? [["Ecrimisil dönemi", `${C.dayText(pr.start)} – ${C.dayText(pr.end)}${pr.cut ? " (Yönetmelik 85/1: en çok 5 yıl)" : ""}`]] : []), ["Kullananın beyanı", [...(s.claims || []), s.statement].filter(Boolean).join(". ") || "—"], ["Sözleşme / izin / tahsis", V(q.contract)], ["Payı var mı", V(q.share)], ["Üzerindeki yapı", V(q.building)], ["Takdirde yararlanılacak bilgi", V(s.takdirBilgi)]] : []),
       ["Açıklama", C.str(rep.aciklama) || "—"], ["İmza durumu", V(rep.imzaDurumu)], ["Konum", s.gps ? `${s.gps.lat.toFixed(6)}, ${s.gps.lon.toFixed(6)} (±${Math.round(s.gps.accuracy || 0)} m)` : "—"]] });
     const ri = C.rightsIssues(r, p); if (ri.length) B.push({ p: `İHBARNAMEDEN ÖNCE İNCELENMELİ: ${ri.join(", ")}.`, b: true, color: "B3261E" });
@@ -736,7 +737,8 @@ ${done.length} tamamlanmış tespit${drafts ? `, ${drafts} taslak (dosyaya girme
     const chunk = done.slice(i * 20, (i + 1) * 20);
     const b = await busy(parts > 1 ? `Word dosyası hazırlanıyor (${i + 1}/${parts})…` : "Word dosyası hazırlanıyor…", () => buildDoc(chunk, null, { place: placeText(), drafts, withPhotos: v === "pic", part: parts > 1 ? [i + 1, parts] : null }));
     const nm = `Mahalle_${safe(ui.mah || ui.ilce || pkg.name)}_${stamp()}${parts > 1 ? `_bolum${i + 1}` : ""}.docx`;
-    await deliver(nm, b, `${chunk.length} tamamlanmış tespit${drafts ? ` · ${drafts} taslak hariç` : ""}. Taslaktır; kırmızı yerleri tamamlayın. `);
+    const sent = await deliver(nm, b, `${chunk.length} tamamlanmış tespit${drafts ? ` · ${drafts} taslak hariç` : ""}. Taslaktır; kırmızı yerleri tamamlayın. `);
+    if (!sent) break;
   }
 }
 async function outWordRecord() { await flush().catch(() => {}); const { p, r } = cur, b = await busy("Word dosyası hazırlanıyor…", () => buildDoc([{ p, r }])); await deliver(`Tespit_${safe(`${p.mahalle || ""}_${p.ada || 0}_${p.parsel}`)}_${stamp()}.docx`, b, "Taslaktır; kırmızı yerleri tamamlayın. "); }
@@ -813,29 +815,40 @@ async function addContractsFile(file) {
     d.oninput = calc; calc();
   } });
   $("#dlg").oninput = null; if (!ok) return;
-  let mode = "add";
-  if (pkg.properties.some(p => p.contracts?.length)) {
-    const v = await ask({ title: "Var olan sözleşmeler", text: "Bu listede daha önce yüklenmiş sözleşmeler var. Yeni liste ne yapılsın?", buttons: [["add", "Ekle", "main"], ["replace", "Öncekilerin yerine koy"], ["", "Vazgeç"]] });
-    if (!v) return; mode = v;
-  }
-  const byId = new Map(), miss = [], amb = [];
+  const byId = new Map(), miss = [], amb = [], conf = [], inc = [];
   for (const row of res.items) {
     const m = C.matchContract(row, pkg.properties);
     const desc = [row.mahalle, row.tasinmazNo ? `No ${row.tasinmazNo}` : [row.ada, row.parsel].filter(Boolean).join("/"), row.type, row.holder].filter(Boolean).join(" · ");
     if (m.status === "matched") (byId.get(m.p.id) || byId.set(m.p.id, []).get(m.p.id)).push({ type: row.type, holder: row.holder, start: row.start, end: row.end, no: row.no, src: row.src, at: row.at });
     else if (m.status === "ambiguous") amb.push(`${desc} (${m.items.length} parsele uyuyor)`);
+    else if (m.status === "conflict") conf.push(`${desc} (taşınmaz no çelişiyor)`);
+    else if (m.status === "incomplete") inc.push(`${desc} (eksik bilgi)`);
     else miss.push(desc);
   }
-  let bound = 0;
+  const bound = [...byId.values()].reduce((a, x) => a + x.length, 0);
+  const ul = a => `<ul>${a.slice(0, 60).map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  const reportHtml = `${res.problems.length ? `<p class="bad"><b>Kontrol edin (${res.problems.length}):</b></p>${ul(res.problems)}` : ""}${conf.length ? `<p class="bad"><b>Taşınmaz no çelişiyor (${conf.length}):</b></p>${ul(conf)}` : ""}${inc.length ? `<p class="bad"><b>Eksik bilgi (${inc.length}):</b></p>${ul(inc)}` : ""}${amb.length ? `<p class="bad"><b>Belirsiz – bağlanmadı (${amb.length}):</b></p>${ul(amb)}` : ""}${miss.length ? `<p><b>Bulunamayan (${miss.length}):</b></p>${ul(miss)}` : ""}`;
+  if (!bound) {
+    return ask({ title: "Hiçbir sözleşme bağlanmadı", html: `<p class="bad"><b>Eşleşen satır bulunamadı; mevcut sözleşmeler değiştirilmedi.</b></p>${reportHtml}` });
+  }
+  let mode = "add";
+  const oldCount = pkg.properties.filter(p => p.contracts?.length).length;
+  if (oldCount) {
+    const v = await ask({ title: "Var olan sözleşmeler", text: `Bu listede ${oldCount} parselde daha önce yüklenmiş sözleşmeler var. ${bound} satır (${byId.size} parsel) eşleşti. Yeni liste ne yapılsın?`, buttons: [["add", "Ekle", "main"], ["replace", "Öncekilerin yerine koy"], ["", "Vazgeç"]] });
+    if (!v) return; mode = v;
+    if (mode === "replace" && !await confirmBox("Eski sözleşmeler silinecek", `${oldCount} parselin eski sözleşmesi silinecek ve yerine ${bound} satır (${byId.size} parsel) yazılacak. Devam edilsin mi?`, "Yerine koy", "danger")) return;
+  }
+  const backup = pkg.properties.map(p => [p, p.contracts ? p.contracts.map(c => ({ ...c })) : undefined]);
   for (const p of pkg.properties) {
     const add = byId.get(p.id);
     if (mode === "replace") p.contracts = add ? C.mergeContracts([], add, "replace") : [];
     else if (add) p.contracts = C.mergeContracts(p.contracts || [], add, "add");
-    if (add) bound += add.length;
   }
-  try { await S.putPackage(pkg); } catch (e) { alarm(e.message); return; }
-  const ul = a => `<ul>${a.slice(0, 60).map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
-  await ask({ title: "Sözleşme sonucu", html: `<p class="good"><b>${bound} sözleşme satırı bağlandı (${byId.size} parsel).</b></p>${res.problems.length ? `<p class="bad"><b>Kontrol edin (${res.problems.length}):</b></p>${ul(res.problems)}` : ""}${amb.length ? `<p class="bad"><b>Belirsiz – bağlanmadı (${amb.length}):</b></p>${ul(amb)}` : ""}${miss.length ? `<p><b>Bulunamayan (${miss.length}):</b></p>${ul(miss)}` : ""}` });
+  try { await S.putPackage(pkg); } catch (e) {
+    for (const [p, old] of backup) { if (old === undefined) delete p.contracts; else p.contracts = old; }
+    alarm(e.message); return;
+  }
+  await ask({ title: "Sözleşme sonucu", html: `<p class="good"><b>${bound} sözleşme satırı bağlandı (${byId.size} parsel).</b></p>${reportHtml}` });
   if (view === "files") renderFiles(); if (cur) renderRecord();
 }
 async function addKml(list, only = null) {
@@ -884,9 +897,10 @@ async function outMets() {
 }
 const COLS = [["İl", 10], ["İlçe", 14], ["Mahalle", 18], ["Ada", 8], ["Parsel", 8], ["Yüzölçümü (m²)", 14], ["Cinsi", 20], ["Taşınmaz No", 14], ["Durum", 14], ["Tespit Tarihi", 16], ["Tespit Sonucu", 20], ["Kullanım Amacı", 14], ["Kullanım Alanı (m²)", 14], ["Çizilen Alan (m²)", 14], ["Kullanım Başlangıcı", 14], ["Kullanıcı / Şagil", 24], ["T.C. / VKN", 14], ["Adres / İletişim", 28], ["Açıklama", 40], ["İmza Durumu", 18], ["Tekrar Gitme Nedeni", 20], ["Büroda Yapılacaklar", 26], ["Saha Notu", 26], ["Enlem", 11], ["Boylam", 11], ["GPS Hassasiyeti (m)", 12], ["Fotoğraf", 9], ["Başlangıç Dayanağı", 18], ["İşgal Aralığı (bulgular)", 34], ["Kullananın Beyanı", 30], ["Sözleşme / İzin", 12], ["Payı Var mı", 12], ["Yapı Kimin", 16], ["Ecrimisil Bilgisi", 28], ["Önceki Tespit", 13], ["Önceki Sonuç", 18], ["Önceki Kullanan", 22], ["Önceki Alan (m²)", 13], ["Alan Değişimi (%)", 12], ["Tespit Yöntemi", 14], ["Sıradaki Süre", 22], ["Son Gün", 13], ["Hazine Payı", 14]].map(([title, width]) => ({ title, width }));
 function more(p, r, t) {
-  if (!t) return [...Array(15).fill(""), C.shareOf(p, r)];
+  const okShare = (() => { const v = C.shareOf(p, r), sh = C.parseShare(v); return sh.ok && !sh.empty ? v : ""; })();
+  if (!t) return [...Array(15).fill(""), okShare];
   const s = r.saha, occ = C.OCCUPIED.includes(C.str(r.report.tespitSonucu)), q = occ ? s.rights || {} : {}, o = C.previous(r), c = C.changes(r), d = C.deadline(r);
-  return [occ ? s.startBasis || "" : "", occ ? C.bracketText(C.bracket(C.datingOf(r))) : "", occ ? [...(s.claims || []), s.statement].filter(Boolean).join(" · ") : "", q.contract || "", q.share || "", q.building || "", occ ? s.takdirBilgi || "" : "", C.dayText(o?.day), C.str(o?.report.tespitSonucu), C.str(o?.report.kullaniciAdi), o?.area || "", c?.pct != null ? Math.round(c.pct) : "", s.bulkAction ? "Toplu kayıt" : "Tek tek", d?.step || "", C.dayText(d?.due), C.shareOf(p, r)];
+  return [occ ? s.startBasis || "" : "", occ ? C.bracketText(C.bracket(C.datingOf(r))) : "", occ ? [...(s.claims || []), s.statement].filter(Boolean).join(" · ") : "", q.contract || "", q.share || "", q.building || "", occ ? s.takdirBilgi || "" : "", C.dayText(o?.day), C.str(o?.report.tespitSonucu), C.str(o?.report.kullaniciAdi), o?.area || "", c?.pct != null ? Math.round(c.pct) : "", s.bulkAction ? "Toplu kayıt" : "Tek tek", d?.step || "", C.dayText(d?.due), okShare];
 }
 function excelRows() {
   const num = v => C.parseNumber(v) ?? C.str(v);
@@ -1005,7 +1019,9 @@ const ACT = {
   },
   async gps() { try { const g = await goodGps(cur.p); if (!g) return; cur.r.saha.gps = { ...g }; touch(); renderPlace(); toast(`Konum kaydedildi (±${Math.round(g.accuracy)} m).`); } catch (e) { toast(e.message, 6000); } },
   async entry() { try { const g = await goodGps({ ...cur.p, geometry: [] }); if (!g) return; const d = C.geometry(cur.p).length ? C.distanceToParcel([g.lon, g.lat], C.geometry(cur.p), C.parcelHoles(cur.p)) : 0; if (d > 250 && !await confirmBox("Parselden uzaktasınız", `Giriş noktası parsele ${C.fmtDist(d)} uzakta olacak.`, "Yine de kaydet")) return; cur.r.saha.entryPoint = { lat: g.lat, lon: g.lon, accuracy: g.accuracy, at: g.at }; touch(); toast("Giriş noktası kaydedildi; yol tarifi buraya götürür."); } catch (e) { toast(e.message, 6000); } },
-  round: startRound, roundUndo: cancelRound, same: sameAsBefore, past: openPast, addDate: () => addDating(), delDate: b => delDating(b.dataset.id), pickWho: pickPerson, unkWho: unknownPerson, person: b => personCard(b.dataset.id), sugWho: b => applyPerson(people.find(x => x.id === b.dataset.id)), rephoto: b => rephoto(b.dataset.id), takip: b => editTakip(b.dataset.pk, b.dataset.id, b.dataset.rd), ics: outIcs, leave: leaveVillage, placeWord: outPlaceWord, addContracts: () => { if (!pkg) return ask({ title: "Önce taşınmaz listesi ekleyin", text: "Sözleşmeler listedeki parsellerle eşleştirilir." }); $("#contractFile").click(); }, word: b => outWord(b.dataset.id), wordRec: () => outWordRecord(), openRec: async b => { if (b.dataset.pk !== pkg?.id) await usePackage(b.dataset.pk); $("#dlg").open && $("#dlg").close(); go(`#/t/${encodeURIComponent(b.dataset.id)}`); },
+  round: startRound, roundUndo: cancelRound, same: sameAsBefore, past: openPast, addDate: () => addDating(), delDate: b => delDating(b.dataset.id), pickWho: pickPerson, unkWho: unknownPerson, person: b => personCard(b.dataset.id), sugWho: b => applyPerson(people.find(x => x.id === b.dataset.id)),
+  idCheckOther() { if (!cur || locked()) return; const r = cur.r; r.report.kullaniciKimlik = ""; r.report.kullaniciAdres = ""; delete r.saha.personId; delete r.saha.personDesc; delete r.saha.idCheck; cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi); cur.lastPid = ""; const kid = $('[name="kullaniciKimlik"]', $("#v-rec")), adr = $('[name="kullaniciAdres"]', $("#v-rec")); if (kid) { kid.value = ""; kid.readOnly = false; } if (adr) adr.value = ""; touch(); renderWho(); renderOcc(); renderSign(); },
+  idCheckSame() { if (!cur || locked()) return; const r = cur.r; delete r.saha.idCheck; cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi); touch(); renderWho(); renderOcc(); }, rephoto: b => rephoto(b.dataset.id), takip: b => editTakip(b.dataset.pk, b.dataset.id, b.dataset.rd), ics: outIcs, leave: leaveVillage, placeWord: outPlaceWord, addContracts: () => { if (!pkg) return ask({ title: "Önce taşınmaz listesi ekleyin", text: "Sözleşmeler listedeki parsellerle eşleştirilir." }); $("#contractFile").click(); }, word: b => outWord(b.dataset.id), wordRec: () => outWordRecord(), openRec: async b => { if (b.dataset.pk !== pkg?.id) await usePackage(b.dataset.pk); $("#dlg").open && $("#dlg").close(); go(`#/t/${encodeURIComponent(b.dataset.id)}`); },
   onMap: () => { sel = cur.p.id; bulk = false; const g = C.geometry(cur.p); mapFit = false; if (!place().includes(cur.p)) { ui.ilce = cur.p.ilce || ""; ui.mah = cur.p.mahalle || ""; } fitTo = [g, [60, 120], 19]; go("#/harita"); },
   async kmlOk() { if (!await confirmBox("Parsel sınırı doğru mu?", `${cur.p.kml.message || ""}\n\nHaritada kontrol ettiyseniz onaylayın.`, "Sınır doğru")) return; cur.p.kml = { ...cur.p.kml, status: "matched", message: "Sahada elle onaylandı", confirmedAt: nowIso(), mobileAddedAt: cur.p.kml.mobileAddedAt || nowIso() }; await S.putPackage(pkg); renderPlace(); },
   async draw() { await flush(); startDraw(cur.p); }, oneKml: () => $("#kmlFile").click(),
@@ -1025,7 +1041,28 @@ document.addEventListener("input", e => {
   if (!cur || !t.closest("#v-rec")) return;
   if (t.id === "ptype") { cur.ptype = t.value; return; }
   if (locked()) return; const r = cur.r;
-  if (t.name) { if (t.name === "kullaniciKimlik" && t.value.includes("*")) return; r.report[t.name] = t.value; touch(); renderOcc(); if (t.name === "baslangicTarihi") renderDating(); if (r.signature) renderSign(); }
+  if (t.name) {
+    if (t.name === "kullaniciKimlik" && t.value.includes("*")) return;
+    if (t.name === "kullaniciKimlik") delete r.saha.idCheck;
+    if (t.name === "kullaniciAdi") {
+      if (!cur.prevPerson && r.saha.personId) {
+        const card = people.find(q => q.id === r.saha.personId);
+        cur.prevPerson = { id: r.saha.personId, name: C.str(r.report.kullaniciAdi), kimlik: C.str(r.report.kullaniciKimlik), adres: C.str(r.report.kullaniciAdres), desc: r.saha.personDesc || card?.desc || "" };
+      }
+      r.report.kullaniciAdi = t.value;
+      const pv = cur.prevPerson;
+      if (pv && C.str(t.value) === pv.name) {
+        r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck;
+      } else {
+        delete r.saha.personId; delete r.saha.personDesc;
+        if (pv && (pv.kimlik || pv.adres)) r.saha.idCheck = pv.name;
+      }
+      renderWho();
+    } else {
+      r.report[t.name] = t.value;
+    }
+    touch(); renderOcc(); if (t.name === "baslangicTarihi") renderDating(); if (r.signature) renderSign();
+  }
   else if (t.id === "hazinePayi") { r.saha.hazinePayi = t.value; touch(); renderOcc(); }
   else if (t.id === "statement" || t.id === "takdirBilgi") { r.saha[t.id] = t.value; touch(); }
   else if (t.id === "fnote") { r.saha.fieldNote = t.value; touch(); }
@@ -1039,33 +1076,46 @@ onFiles("#galFile", a => addPhotos(a, false));
 document.addEventListener("change", async e => {
   const t = e.target;
   if (!cur || !t.closest("#v-rec") || locked() || t.name !== "kullaniciAdi") return;
-  const c = cur, r = c.r, oldName = C.str(c.lastAdi), newName = C.str(t.value), oldPid = c.lastPid || r.saha.personId || "";
-  if (newName === oldName) return;
-  const hasInfo = !!(C.str(r.report.kullaniciKimlik) || C.str(r.report.kullaniciAdres));
-  if (!oldPid || !hasInfo) { c.lastAdi = newName; return; }
+  const c = cur, r = c.r, pv = c.prevPerson, newName = C.str(t.value);
+  if (!pv) { c.lastAdi = newName; return; }
+  if (newName === pv.name) {
+    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck;
+    c.lastAdi = pv.name; c.lastPid = pv.id; c.prevPerson = null;
+    touch(); renderWho(); renderOcc(); return;
+  }
+  const hasInfo = !!(pv.kimlik || pv.adres || C.str(r.report.kullaniciKimlik) || C.str(r.report.kullaniciAdres));
+  if (!hasInfo) {
+    delete r.saha.idCheck; c.lastAdi = newName; c.lastPid = ""; c.prevPerson = null;
+    touch(); renderWho(); renderOcc(); return;
+  }
   const v = await ask({
     title: "Ad değişti",
-    text: `Önceki ad: “${oldName || "—"}”\nYeni ad: “${newName || "—"}”\n\nBu kayıt başka bir kişiye mi ait, yoksa aynı kişinin yazım düzeltmesi mi?`,
+    text: `Önceki ad: “${pv.name || "—"}”\nYeni ad: “${newName || "—"}”\n\nBu kayıt başka bir kişiye mi ait, yoksa aynı kişinin yazım düzeltmesi mi?`,
     buttons: [["other", "Başka biri", "main"], ["same", "Aynı kişi, yazım düzeltmesi"], ["", "Vazgeç"]]
   });
   if (cur !== c) return;
+  const kid = $('[name="kullaniciKimlik"]', $("#v-rec")), adr = $('[name="kullaniciAdres"]', $("#v-rec"));
   if (v === "other") {
     r.report.kullaniciKimlik = ""; r.report.kullaniciAdres = "";
-    delete r.saha.personId; delete r.saha.personDesc;
+    delete r.saha.personId; delete r.saha.personDesc; delete r.saha.idCheck;
     c.lastAdi = newName; c.lastPid = "";
-    const kid = $('[name="kullaniciKimlik"]', $("#v-rec")), adr = $('[name="kullaniciAdres"]', $("#v-rec"));
     if (kid) { kid.value = ""; kid.readOnly = false; }
     if (adr) adr.value = "";
     touch(); renderWho(); renderOcc(); renderSign();
   } else if (v === "same") {
-    r.saha.personId = oldPid; c.lastAdi = newName; c.lastPid = oldPid;
+    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck;
+    c.lastAdi = newName; c.lastPid = pv.id;
     touch(); renderWho(); renderOcc();
   } else {
-    r.report.kullaniciAdi = oldName; t.value = oldName;
-    if (oldPid) r.saha.personId = oldPid; else delete r.saha.personId;
-    c.lastAdi = oldName; c.lastPid = oldPid;
-    renderWho(); renderOcc();
+    r.report.kullaniciAdi = pv.name; r.report.kullaniciKimlik = pv.kimlik; r.report.kullaniciAdres = pv.adres;
+    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck;
+    t.value = pv.name;
+    if (kid) { kid.value = showIdFull || !pv.kimlik ? pv.kimlik : C.maskId(pv.kimlik); kid.readOnly = !showIdFull && !!pv.kimlik; }
+    if (adr) adr.value = pv.adres;
+    c.lastAdi = pv.name; c.lastPid = pv.id;
+    touch(); renderWho(); renderOcc(); renderSign();
   }
+  c.prevPerson = null;
 });
 onFiles("#contractFile", a => addContractsFile(a[0]));
 onFiles("#kmlFile", async a => { const p = cur?.p; if (p) await addKml(await Promise.all(a.map(async f => [f.name, await f.text()])), p); });
