@@ -40,7 +40,8 @@ export const FIELDS = [
   ["parsel", "Parsel", ["parsel", "parsel no"]],
   ["yuzolcumu", "Yüzölçümü", ["yuzolcumu", "yuzolcumu m2", "yuz olcumu", "alan", "alan m2", "alani", "tapu alani", "yuzolcum"]],
   ["cinsi", "Cinsi / Nitelik", ["cinsi", "cins", "nitelik", "niteligi", "vasfi", "tapu cinsi", "ana tasinmaz nitelik"]],
-  ["tasinmazNo", "Taşınmaz / Zemin No", ["tasinmaz no", "tasinmazno", "zemin no", "zemin id", "zeminid", "takbis no", "takbisno", "dosya no"]]
+  ["tasinmazNo", "Taşınmaz / Zemin No", ["tasinmaz no", "tasinmazno", "zemin no", "zemin id", "zeminid", "takbis no", "takbisno", "dosya no"]],
+  ["hazinePayi", "Hazine Payı", ["hazine payi", "hisse", "pay payda", "hazine hissesi", "pay"]]
 ];
 const norm = v => String(v ?? "").toLocaleLowerCase("tr-TR").replace(/[çğıöşüâîû²]/g, c => ({ ç: "c", ğ: "g", ı: "i", ö: "o", ş: "s", ü: "u", â: "a", î: "i", û: "u", "²": "2" })[c]).replace(/[^a-z0-9]+/g, " ").trim();
 /** Başlık satırını ve sütunları tahmin eder. */
@@ -58,7 +59,7 @@ export function rowsToProperties(rows, head, map) {
   const props = [], problems = [], ids = new Map();
   rows.slice(head + 1).forEach((r, i) => {
     const line = head + 2 + i, o = {};
-    for (const [k] of FIELDS) o[k] = map[k] >= 0 ? (k === "yuzolcumu" ? r[map[k]] ?? "" : cell(r[map[k]])) : "";
+    for (const [k] of FIELDS) o[k] = map[k] >= 0 ? (k === "yuzolcumu" || k === "hazinePayi" ? r[map[k]] ?? "" : cell(r[map[k]])) : "";
     if (!Object.values(o).some(v => v !== "")) return;
     if (!o.parsel) { problems.push(`${line}. satır: parsel numarası yok, atlandı`); return; }
     const base = o.tasinmazNo ? `T-${o.tasinmazNo}` : `P-${[o.il, o.ilce, o.mahalle, o.ada, o.parsel].map(norm).join("|")}`;
@@ -83,4 +84,77 @@ export function writeXlsx(sheetName, columns, rows) {
     "xl/worksheets/sheet1.xml": `${X}<worksheet xmlns="${M}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${columns.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c.width || 14}" customWidth="1"/>`).join("")}</cols><sheetData>${line(columns.map(c => c.title), 1, 1)}${rows.map((r, i) => line(r, i + 2, 0)).join("")}</sheetData><autoFilter ref="A1:${last}${rows.length + 1}"/></worksheet>`
   };
   return zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])));
+}
+
+export const CONTRACT_FIELDS = [
+  ["ilce", "İlçe", ["ilce", "ilce adi"]],
+  ["mahalle", "Mahalle / Köy", ["mahalle", "mahalle koy", "mahallesi", "koy", "mahalle adi", "koy mahalle"]],
+  ["ada", "Ada", ["ada", "ada no"]],
+  ["parsel", "Parsel", ["parsel", "parsel no"]],
+  ["tasinmazNo", "Taşınmaz / Zemin No", ["tasinmaz no", "tasinmazno", "zemin no", "zemin id", "zeminid", "takbis no", "takbisno", "dosya no"]],
+  ["type", "Sözleşme Türü", ["sozlesme turu", "tur", "turu", "izin turu", "kira turu", "islem turu"]],
+  ["holder", "Sözleşme Sahibi", ["sozlesme sahibi", "sahibi", "kiraci", "hak sahibi", "lehtar", "adi soyadi", "unvan", "kullanan"]],
+  ["start", "Başlangıç", ["baslangic", "baslangic tarihi", "sozlesme baslangic", "ilk tarih"]],
+  ["end", "Bitiş", ["bitis", "bitis tarihi", "sozlesme bitis", "son tarih"]],
+  ["no", "Sözleşme No", ["sozlesme no", "sozlesme numarasi", "belge no", "evrak no", "dosya no"]]
+];
+
+export function guessContractColumns(rows) {
+  let best = { row: 0, map: {}, n: 0 };
+  rows.slice(0, 20).forEach((r, i) => {
+    const h = r.map(norm), map = {}; let n = 0;
+    for (const [k, , names] of CONTRACT_FIELDS) {
+      const c = names.map(x => h.indexOf(x)).find(x => x >= 0);
+      if (c >= 0 && !Object.values(map).includes(c)) { map[k] = c; n++; }
+    }
+    if (n > best.n) best = { row: i, map, n };
+  });
+  return best;
+}
+
+/** Excel seri tarihini veya gg.aa.yyyy / yyyy-aa-gg metnini yyyy-aa-gg biçimine çevirir. Okunamazsa uydurmaz. */
+export function parseExcelDate(v) {
+  if (v === "" || v == null) return { iso: "", bad: false };
+  const pad = n => String(n).padStart(2, "0");
+  if (typeof v === "number" && Number.isFinite(v)) {
+    if (v < 1 || v > 100000) return { iso: "", bad: true };
+    const adj = v > 59 ? v - 1 : v;
+    const d = new Date(Date.UTC(1899, 11, 31) + Math.floor(adj) * 86400000);
+    if (isNaN(d)) return { iso: "", bad: true };
+    return { iso: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`, bad: false };
+  }
+  const s = String(v).trim();
+  if (!s) return { iso: "", bad: false };
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const y = +m[1], mo = +m[2], da = +m[3], d = new Date(Date.UTC(y, mo - 1, da));
+    return d.getUTCFullYear() === y && d.getUTCMonth() === mo - 1 && d.getUTCDate() === da ? { iso: s, bad: false } : { iso: "", bad: true };
+  }
+  m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  if (m) {
+    const da = +m[1], mo = +m[2], y = +m[3], d = new Date(Date.UTC(y, mo - 1, da));
+    return d.getUTCFullYear() === y && d.getUTCMonth() === mo - 1 && d.getUTCDate() === da ? { iso: `${y}-${pad(mo)}-${pad(da)}`, bad: false } : { iso: "", bad: true };
+  }
+  return { iso: "", bad: true };
+}
+
+export function rowsToContracts(rows, head, map, src = "") {
+  const items = [], problems = [];
+  rows.slice(head + 1).forEach((r, i) => {
+    const line = head + 2 + i, o = {};
+    for (const [k] of CONTRACT_FIELDS) {
+      const raw = map[k] >= 0 ? r[map[k]] ?? "" : "";
+      o[k] = (k === "start" || k === "end") ? raw : cell(raw);
+    }
+    if (!Object.values(o).some(v => v !== "")) return;
+    if (!o.parsel && !o.tasinmazNo) { problems.push(`${line}. satır: parsel ve taşınmaz no yok, atlandı`); return; }
+    const st = parseExcelDate(o.start), en = parseExcelDate(o.end);
+    if (st.bad) problems.push(`${line}. satır: başlangıç tarihi okunamadı (“${cell(o.start)}”), kontrol edin`);
+    if (en.bad) problems.push(`${line}. satır: bitiş tarihi okunamadı (“${cell(o.end)}”), kontrol edin`);
+    items.push({
+      ilce: o.ilce, mahalle: o.mahalle, ada: o.ada, parsel: o.parsel, tasinmazNo: o.tasinmazNo,
+      type: o.type, holder: o.holder, start: st.iso, end: en.iso, no: o.no, src, at: new Date().toISOString()
+    });
+  });
+  return { items, problems };
 }

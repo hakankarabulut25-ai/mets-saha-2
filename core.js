@@ -1,7 +1,7 @@
 // METS Saha 2 — çekirdek: biçimler, alan/mesafe hesabı, KML, doğrulama, METS dosya biçimi.
 // Bu dosya ekrana dokunmaz; bütün hesaplar burada durur.
 
-export const VERSION = "2.1.1";
+export const VERSION = "2.2.0";
 export const MAX_PHOTOS = 12;
 export const RESULTS = ["Boş-kullanılmıyor", "İşgalli", "Kısmen işgalli", "Kamu kullanımında", "Sınır ihtilafı", "Yerinde tespit edilemedi"];
 export const OCCUPIED = ["İşgalli", "Kısmen işgalli"];
@@ -55,6 +55,58 @@ export function maskId(v) {
   if (s.length <= 4) return s;
   return "*".repeat(s.length - 4) + s.slice(-4);
 }
+/** Hazine payını doğrular: "Tam", "1/1", "1/2", "300/1200". Sayı gelirse (Excel tarih çevirisi olabilir) tahmin etmez. */
+export function parseShare(v) {
+  if (v === "" || v == null) return { ok: true, empty: true, text: "", num: null, den: null, warn: "" };
+  if (typeof v === "number") return { ok: false, empty: false, text: String(v), num: null, den: null, warn: "Sayı olarak geldi (Excel '1/2' değerini tarihe çevirmiş olabilir); elle kontrol edin" };
+  const s = String(v).trim();
+  if (!s) return { ok: true, empty: true, text: "", num: null, den: null, warn: "" };
+  if (/^tam$/i.test(s)) return { ok: true, empty: false, text: "Tam", num: 1, den: 1, warn: "" };
+  const m = s.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (m) {
+    const pay = Number(m[1]), payda = Number(m[2]);
+    if (pay > 0 && payda > 0 && pay <= payda) return { ok: true, empty: false, text: `${pay}/${payda}`, num: pay, den: payda, warn: "" };
+    return { ok: false, empty: false, text: s, num: pay, den: payda, warn: "Hazine payında 0 < pay ≤ payda olmalıdır" };
+  }
+  if (/^\d{4,6}$/.test(s)) return { ok: false, empty: false, text: s, num: null, den: null, warn: "Excel tarih seri sayısına benziyor; elle kontrol edin" };
+  return { ok: false, empty: false, text: s, num: null, den: null, warn: "Hazine payı biçimi tanınmadı (ör. Tam, 1/2, 300/1200)" };
+}
+export const shareOf = (p, r) => str(r?.saha?.hazinePayi) || str(p?.hazinePayi);
+
+/* ---------- sözleşmeler ---------- */
+const cnorm = v => upper(v).replace(/\s+/g, " ").trim();
+export const contractKey = c => [c?.no, c?.type, c?.holder, c?.start, c?.end].map(cnorm).join("|");
+export function contractState(c, today = dayKey()) {
+  const end = str(c?.end);
+  if (!end) return "nobit";
+  return end < today ? "expired" : "active";
+}
+export const hasActiveContract = (p, today = dayKey()) => Array.isArray(p?.contracts) && p.contracts.some(c => contractState(c, today) !== "expired");
+export function mergeContracts(existing = [], incoming = [], mode = "add") {
+  const out = mode === "replace" ? [] : (Array.isArray(existing) ? existing.map(c => ({ ...c })) : []);
+  const seen = new Set(out.map(contractKey));
+  for (const c of (Array.isArray(incoming) ? incoming : [])) {
+    const k = contractKey(c);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ type: str(c.type), holder: str(c.holder), start: str(c.start), end: str(c.end), no: str(c.no), src: str(c.src), at: str(c.at) || new Date().toISOString() });
+  }
+  return out;
+}
+export function matchContract(row, props) {
+  const tn = str(row.tasinmazNo);
+  if (tn) {
+    const hit = props.filter(p => [p.zeminId, p.tasinmazNo].some(v => v && str(v) === tn));
+    if (hit.length === 1) return { status: "matched", p: hit[0], method: "tasinmazNo" };
+    if (hit.length > 1) return { status: "ambiguous", items: hit, method: "tasinmazNo" };
+  }
+  if (!str(row.parsel)) return { status: "missing", items: [] };
+  const ilce = placeName(row.ilce), mah = placeName(row.mahalle);
+  const hit = props.filter(p => same(p.parsel, row.parsel) && (!str(row.ada) || same(p.ada, row.ada)) && (!ilce || placeName(p.ilce) === ilce) && (!mah || placeName(p.mahalle) === mah));
+  if (hit.length === 1) return { status: "matched", p: hit[0], method: "ilce-mahalle-ada-parsel" };
+  return { status: hit.length ? "ambiguous" : "missing", items: hit };
+}
+
 export function validVkn(v) {
   if (!/^\d{10}$/.test(v)) return false;
   let sum = 0;
@@ -104,13 +156,18 @@ export function centroid(points) {
   const k = scaleAt(points.reduce((s, p) => s + p[1], 0) / points.length);
   return [points[0][0] + cx / (3 * a) / k.x, points[0][1] + cy / (3 * a) / k.y];
 }
-export function inside(pt, points) {
+function inRing(pt, points) {
   let r = false;
   for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
     const a = points[i], b = points[j];
     if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0]) r = !r;
   }
   return r;
+}
+export function inside(pt, points, holes = []) {
+  if (!inRing(pt, points)) return false;
+  for (const h of holes) if (Array.isArray(h) && h.length >= 3 && inRing(pt, h)) return false;
+  return true;
 }
 export function distance(a, b) {
   const k = scaleAt((a[1] + b[1]) / 2);
@@ -122,10 +179,15 @@ function nearestOnEdge(pt, a, b) {
   return { d: Math.hypot(ax + t * dx, ay + t * dy), p: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] };
 }
 /** Parsel sınırına uzaklık (m). İçerideyse 0. */
-export function distanceToParcel(pt, points) {
+export function distanceToParcel(pt, points, holes = []) {
   if (!points.length) return Infinity;
-  if (inside(pt, points)) return 0;
-  return nearestBorder(pt, points).d;
+  if (inside(pt, points, holes)) return 0;
+  let best = nearestBorder(pt, points).d;
+  for (const h of holes) if (Array.isArray(h) && h.length >= 3) {
+    const d = nearestBorder(pt, h).d;
+    if (d < best) best = d;
+  }
+  return best;
 }
 export function nearestBorder(pt, points) {
   let best = { d: Infinity, p: points[0] };
@@ -155,24 +217,41 @@ export function checkDrawing(pts, parcel, holes = []) {
   if (pts.length < 3) problem = "En az 3 köşe gerekli.";
   else if (selfCrosses(pts)) problem = "Çizgiler birbirini kesiyor.";
   else if (parcel.length) {
-    const out = p => !inside(p, parcel) && nearestBorder(p, parcel).d > 1;
+    const validHoles = (Array.isArray(holes) ? holes : []).filter(h => Array.isArray(h) && h.length >= 3);
+    const outOuter = p => !inRing(p, parcel) && nearestBorder(p, parcel).d > 1;
+    const inHole = p => validHoles.some(h => inRing(p, h) && nearestBorder(p, h).d > 1);
+    const rings = [parcel, ...validHoles];
     for (let i = 0; i < pts.length && !problem; i++) {
       const a = pts[i], b = pts[(i + 1) % pts.length];
       const ts = [0, 0.25, 0.5, 0.75, 1];
-      for (let j = 0; j < parcel.length; j++) {
-        const c = parcel[j], d = parcel[(j + 1) % parcel.length];
-        if (crosses(a, b, c, d)) {
-          const t = intersectPt(a, b, c, d);
-          if (t != null) ts.push(t);
+      for (const ring of rings) {
+        for (let j = 0; j < ring.length; j++) {
+          const c = ring[j], d = ring[(j + 1) % ring.length];
+          if (crosses(a, b, c, d)) {
+            const t = intersectPt(a, b, c, d);
+            if (t != null) ts.push(t);
+          }
         }
       }
       ts.sort((x, y) => x - y);
       for (let k = 0; k < ts.length && !problem; k++) {
-        const t = ts[k];
-        if (out([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])) problem = "Çizim parsel sınırını aşıyor.";
+        const p1 = [a[0] + (b[0] - a[0]) * ts[k], a[1] + (b[1] - a[1]) * ts[k]];
+        if (outOuter(p1)) problem = "Çizim parsel sınırını aşıyor.";
+        else if (inHole(p1)) problem = "Çizim parsel içindeki boşluğa giriyor.";
         if (!problem && k + 1 < ts.length) {
-          const tm = (t + ts[k + 1]) / 2;
-          if (out([a[0] + (b[0] - a[0]) * tm, a[1] + (b[1] - a[1]) * tm])) problem = "Çizim parsel sınırını aşıyor.";
+          const tm = (ts[k] + ts[k + 1]) / 2;
+          const pm = [a[0] + (b[0] - a[0]) * tm, a[1] + (b[1] - a[1]) * tm];
+          if (outOuter(pm)) problem = "Çizim parsel sınırını aşıyor.";
+          else if (inHole(pm)) problem = "Çizim parsel içindeki boşluğa giriyor.";
+        }
+      }
+    }
+    if (!problem) {
+      for (const h of validHoles) {
+        const c = centroid(h);
+        if ((c && inRing(c, pts)) || h.some(v => inRing(v, pts) && nearestBorder(v, pts).d > 1)) {
+          problem = "Çizim parsel içindeki boşluğu kapsıyor.";
+          break;
         }
       }
     }
@@ -297,7 +376,7 @@ export function clearDrawing(r) { for (const k of DRAW_KEYS) delete r.saha[k]; }
 export function clearOccupant(r) { for (const k of OCC_FIELDS) r.report[k] = k === "kullanimAmaclari" ? [] : ""; clearDrawing(r); }
 
 /** Tamamlama denetimi. errors: tamamlamayı engeller · warnings: onay ister. */
-export function validate(p, r, photoCount) {
+export function validate(p, r, photoCount, people = []) {
   const errors = [], warnings = [], rep = r.report, res = str(rep.tespitSonucu), occ = OCCUPIED.includes(res), g = r.saha.gps;
   const area = parseNumber(rep.kullanimAlani), total = parseNumber(p.yuzolcumu) || polygonArea(geometry(p), parcelHoles(p));
   if (!res) errors.push("Tespit sonucu seçilmedi");
@@ -322,6 +401,14 @@ export function validate(p, r, photoCount) {
     if (start && b && (start > b.to || (b.from && start < b.from))) warnings.push(`Başlangıç tarihi bulgularla uyuşmuyor: ${bracketText(b)}`);
     const q = r.saha.rights || {};
     if (!q.contract || !q.share || !q.building) warnings.push("Sözleşme, paydaşlık ve yapı soruları yanıtlanmadı");
+    if (hasActiveContract(p)) warnings.push("Bu parselde süren sözleşme görünüyor; kontrol edin");
+    if (q.share === "Evet" && !shareOf(p, r)) warnings.push("Taşınmazda pay var ama Hazine payı boş");
+    if (typeof r.saha.hazinePayi === "number" || (r.saha.hazinePayi && !parseShare(r.saha.hazinePayi).ok)) warnings.push(`Hazine payı: ${parseShare(r.saha.hazinePayi).warn}`);
+    const kid = str(rep.kullaniciKimlik).replace(/\s/g, "");
+    if (kid && Array.isArray(people) && people.length) {
+      const card = people.find(x => x.kimlik && str(x.kimlik) === kid);
+      if (card && upper(card.name) !== upper(rep.kullaniciAdi)) warnings.push(`Bu numara başka bir adla kayıtlı: ${card.name}`);
+    }
   }
   const again = (r.rounds || []).length > 0, why = str(rep.aciklama), need = t => again && !why ? errors.push(`${t} (alınamadıysa nedenini Açıklama'ya yazın)`) : warnings.push(t);
   if (!photoCount) need(again ? "Yeni döneme ait fotoğraf yok" : "Fotoğraf yok");
@@ -355,7 +442,7 @@ export function newRound(r) {
 export function carryOver(r) {
   const o = r.rounds.at(-1); if (!o) return;
   for (const k of ["tespitSonucu", ...OCC_FIELDS]) if (o.report[k] != null) r.report[k] = clone(o.report[k]);
-  for (const k of ["personId", "personDesc", "rights", "startBasis", "statement", "claims", "takdirBilgi", ...DRAW_KEYS]) if (o.saha[k] != null) r.saha[k] = clone(o.saha[k]);
+  for (const k of ["personId", "personDesc", "rights", "hazinePayi", "startBasis", "statement", "claims", "takdirBilgi", ...DRAW_KEYS]) if (o.saha[k] != null) r.saha[k] = clone(o.saha[k]);
   r.saha.carriedFrom = tespitDay(o);
 }
 /** Şimdikinden önceki tespit: {report, day, area} */
@@ -407,9 +494,10 @@ export function deadline(x) {
 }
 
 /* ---------- gerçekten fuzuli şagil mi? ---------- */
-export function rightsIssues(r) {
+export function rightsIssues(r, p = null) {
   const q = r?.saha?.rights || {}, out = [];
   if (!OCCUPIED.includes(str(r?.report?.tespitSonucu))) return out;
+  if (p && hasActiveContract(p)) out.push("süren sözleşme kaydı var");
   if (q.contract === "Evet") out.push("sözleşme veya izin olabilir");
   if (q.share === "Evet") out.push("taşınmazda payı olabilir");
   if (q.building === "Başkasına ait") out.push("yapı başkasına ait olabilir");
@@ -491,7 +579,7 @@ export function mergePackage(old, next) {
   const m = matchLists(old.properties, next.properties), kept = new Set([...m.values()].map(o => o.id)), taken = new Set(kept);
   const properties = next.properties.map(p => {
     const o = m.get(p), q = { ...p, srcId: p.srcId || p.id };
-    if (o) { q.id = o.id; if (o.kml?.mobileAddedAt && geometry(o).length && !(geometry(p).length && !kmlNeedsReview(p))) { q.geometry = o.geometry; q.kml = o.kml; } }
+    if (o) { q.id = o.id; if (o.kml?.mobileAddedAt && geometry(o).length && !(geometry(p).length && !kmlNeedsReview(p))) { q.geometry = o.geometry; q.kml = o.kml; const hs = parcelHoles(o); if (hs.length) q.holes = hs; else delete q.holes; } if (o.contracts?.length) q.contracts = mergeContracts(o.contracts, q.contracts || [], "add"); if (q.hazinePayi === undefined || q.hazinePayi === "") { if (o.hazinePayi != null && o.hazinePayi !== "") q.hazinePayi = o.hazinePayi; } }
     else { while (taken.has(q.id)) q.id += "+"; taken.add(q.id); }
     return q;
   });

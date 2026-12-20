@@ -1,3 +1,60 @@
+METS Saha 2.2.0 (2.1.2 tabanı üzerine)
+========================================
+1. Ad değişince eski T.C. No kalmasın
+   - Kişi kartına bağlı kayıtta kullaniciAdi elle değişip alandan çıkıldığında
+     (change olayı, her tuşta değil) numara veya adres doluysa sorulur:
+     "Başka biri" (numara/adres/personDesc/personId temizlenir),
+     "Aynı kişi, yazım düzeltmesi" (personId ve bilgiler korunur),
+     iptal/kapatma (eski ad ve personId geri yüklenir).
+   - Kilitli kayıtta ve applyPerson() doldurmasında sorulmaz.
+   - linkPerson(): numara başka bir adla kayıtlı kartla eşleşirse sessizce
+     bağlanmaz; validate() "Bu numara başka bir adla kayıtlı: ..." uyarısı verir.
+
+2. Sözleşme listesi (kira, irtifak, kullanma izni, tahsis)
+   - Dosyalar ekranına "Sözleşme listesi ekle (.xlsx)" düğmesi ve ön izlemeli
+     sütun tahmini/elle düzeltme penceresi eklendi (excel.js: CONTRACT_FIELDS,
+     guessContractColumns, parseExcelDate, rowsToContracts).
+   - Excel seri tarihleri ve gg.aa.yyyy biçimleri yyyy-aa-gg olarak saklanır;
+     okunamayan tarihler uydurulmaz, "kontrol edin" uyarısı verilir.
+   - Eşleştirme önce taşınmaz no, sonra tekil ilçe+mahalle+ada+parsel
+     (placeName) ile yapılır; belirsiz satırlar bağlanmaz. Sonunda bağlanan,
+     bulunamayan ve belirsiz raporu gösterilir.
+   - p.contracts dizisi desteklenir; tekrarlı satırlar elenir; yeni yüklemede
+     "Ekle" / "Öncekilerin yerine koy" sorulur. mergePackage() ve yedekler
+     contracts alanını korur.
+   - Listede "Sözleşmeli" rozeti, tespit ekranında sözleşme özeti ("Süresi doldu"
+     / "Bitiş tarihi yok" / "Süren sözleşme") gösterilir. rights.contract otomatik
+     doldurulmaz.
+   - Süren sözleşmeli parselde İşgalli/Kısmen işgalli tamamlanırken uyarı verilir
+     ve kayıt "Büroda incele" listesine düşer (tamamlama engellenmez).
+   - Süren sözleşmeli parseller toplu "Boş" işlemine alınmaz.
+
+3. Hazine Payı
+   - excel.js FIELDS'e "Hazine Payı" sütunu eklendi. Tespitte düzenlenebilir
+     alan (r.saha.hazinePayi, boşsa p.hazinePayi gösterilir).
+   - "Tam", "1/1", "1/2", "300/1200" kabul edilir (0 < pay <= payda). Excel'den
+     sayı gelirse tahmin edilmez, uyarı verilir.
+   - rights.share "Evet" ve pay boşsa validate() uyarır.
+   - Excel çıktısına sütun, Word çıktısına satır eklendi; alan/bedel payla
+     çarpılmaz. carryOver yeni döneme taşır.
+
+4. Mahallenin tamamı için Word
+   - İşler bölümüne "Bu mahallenin Word dosyası" eklendi. Yalnız tamamlanmış
+     tespitler girer, taslak sayısı ayrıca belirtilir.
+   - Başta özet tablo (Ada/Parsel, Sonuç, Kullanan, Kullanılan m², Hazine payı,
+     Ecrimisil dönemi, Son gün), ardından parsel parsel mevcut buildDoc düzeni.
+   - "Fotoğraflı" / "Fotoğrafsız" sorulur; 20 parselden fazlaysa parçalanıp
+     sırayla deliver() ile verilir. TASLAK ve "Ek-8 formu yerine geçmez"
+     ibareleri korundu; "Tutanak" başlığı kullanılmadı.
+
+Düzeltme (2.2.0 test sırasında yakalandı)
+   - core.js validate() içinde kişi kartı uyuşmazlık kontrolünde blok dışı `id`
+     değişkeni ReferenceError veriyordu; `kid` olarak düzeltildi.
+
+Sürüm: core.js ve sw.js VERSION = "2.2.0". Depo adı mets-saha-2 ve
+METS schemaVersion 4 korundu.
+
+
 METS Saha 2.1.0 (20.12.2026)
 
 DÜZELTİLENLER
@@ -29,3 +86,18 @@ ek olarak şu 7 düzeltme ve iyileştirme eklendi:
 - app.js: Fotoğraf kaydında SHA-256 özeti (photoMeta.sha256).
 - app.js & app.css: Güneş Modu (WCAG AAA yüksek kontrast), maskeli T.C./VKN (Göster/Gizle) ve dışa aktarım öncesi KVKK uyarısı.
 - sw.js & core.js VERSION değeri "2.1.1" (CACHE = saha2-2.1.1) yapıldı.
+
+---
+METS Saha 2.1.2 (20.12.2026)
+
+2.1.1 tabanı üzerine yapılan hedefli düzeltmeler (yeni özellik eklenmedi):
+- app.js (addPhotos, removePhoto, addDating, delDating): dirty bayrağı store() öncesinde temizleniyor, hata durumunda pending=true ise dirty=true ve flush() yeniden zamanlanıyor; delDating hatasında silinen bulgu listeye geri alınıyor.
+- core.js (mergePackage): Telefonda eklenen geometry ve kml korunurken p.holes da korunuyor.
+- app.js (renderCard, endDraw): checkDrawing çağrılarına C.parcelHoles(p) veriliyor (ekran ve validate yüzdeleri eşitlendi).
+- core.js (checkDrawing): İç boşluğa (>1 m payla) giren ve boşluğu tamamen kapsayan çizimler reddediliyor.
+- app.js (renderPlace, sketch): İç boşluklar SVG ve Canvas krokisinde fill-rule evenodd ile boş gösteriliyor.
+- core.js (inside, distanceToParcel) ve app.js çağrıları: Boşluğun içindeki nokta artık "parselin içindesiniz" dönmüyor, en yakın sınıra olan mesafeyi veriyor.
+- app.js: photoMeta.sha256 ve sha256Hex kaldırıldı.
+- app.js: kvkkGuard fonksiyonu ve çağrıları kaldırıldı (uyarı deliver() penceresinde zaten mevcut).
+- app.js (applyPerson + input): Alanın readOnly durumu ve değeri showIdFull'a göre yenileniyor; boşsa düzenlenebilir kalıyor; "*" içeren maskeli metin hiçbir zaman r.report.kullaniciKimlik'e yazılmıyor.
+- core.js VERSION ve sw.js VERSION "2.1.2" (CACHE = saha2-2.1.2) olarak güncellendi.

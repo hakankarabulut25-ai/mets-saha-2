@@ -112,3 +112,14 @@ body.sun button,body.sun .btn,body.sun input:not([type=checkbox]),body.sun selec
 body.sun .main,body.sun .opt[aria-pressed=true],body.sun .seg [aria-pressed=true]{background:#000;border-color:#000;color:#fff}
 body.sun .row,body.sun .sec{border-bottom:2px solid #000}
 body.sun .top,body.sun .rec-top,body.sun .files-h{background:#000}
+
+/* 2.2.0 sözleşme rozeti ve özet kutusu */
+.cbadge{display:inline-block;padding:2px 6px;border-radius:6px;background:#e6f0fb;color:#0b5cab;font-weight:700;font-size:11px;margin-bottom:2px}
+body.sun .cbadge{background:#0b5cab;color:#fff}
+.cbox{margin:8px 0;padding:10px 12px;border:1px solid #d5dfe6;border-radius:10px;background:#f4f8fb;font-size:14px}
+.cbox > b{display:block;margin-bottom:4px;color:#12303b}
+.citem{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:4px 0;border-top:1px solid #e2e9ef}
+.citem small.warn{color:#80520a;font-weight:700}
+.citem small.good{color:#1b6e3c;font-weight:700}
+.citem small.bad{color:#b3261e;font-weight:700}
+body.sun .cbox{background:#fff;border:2px solid #000}

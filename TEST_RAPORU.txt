@@ -1,10 +1,51 @@
-METS Saha 2.1.0 — Test raporu (20.12.2026, kurgusal veri)
+METS Saha 2.2.0 — Test Raporu
+=============================
+Ortam: Node.js v18.20.4 (tarayıcısız komut satırı)
 
-Chrome, 390x844 dokunmatik öykünme: yeni özellikler 66/66, önceki davranışlar 74/74
-WebKitGTK (Safari ile aynı motor ailesi, masaüstü): 19/19
-v2.0.0'dan güncelleme: kayıt, fotoğraf ve listeler birebir korundu; v2.0.0 ve v0.19.1 yedekleri açıldı.
-Word çıktısı LibreOffice ile açılıp gözle incelendi.
+ÇALIŞTIRILAN TESTLER (GEÇTİ)
+-----------------------------
+1. Sözdizimi denetimi (node --check):
+   - core.js: OK
+   - store.js: OK
+   - excel.js: OK
+   - docx.js: OK
+   - exif.js: OK
+   - zip.js: OK
+   - app.js: OK
+   - sw.js: OK
 
-DENENMEDİ: gerçek iPhone, gerçek kamera/GPS, "aynı yerden çek" kamerasının iPhone'da çalışması,
-takvim dosyasının iPhone'da açılması, uydu arşivinin iPhone ekranında kullanımı, Microsoft Word,
-gerçek TKGM/TAKPAS dosyaları, sonuç dosyasını masaüstü METS'in okuması.
+2. Otomatik birim testleri (test_220.mjs — 9/9 PASS):
+   - VERSION === "2.2.0": PASS
+   - parseExcelDate (seri tarih 45658 -> 2025-01-01, gg.aa.yyyy, yyyy-aa-gg,
+     bozuk tarih bad:true, boş tarih): PASS
+   - rowsToContracts (sütun tahmini, tarih dönüşümü, bozuk tarih "kontrol edin"
+     uyarısı): PASS
+   - matchContract (taşınmaz no önceliği, tekil placeName eşleşmesi, belirsiz
+     satır reddi, bulunamayan): PASS
+   - contractState / hasActiveContract / mergeContracts (süresi dolmuş, bitişsiz,
+     süren, tekrarlı satır eleme): PASS
+   - mergePackage (contracts, hazinePayi ve mobileAddedAt'li KML holes korunması):
+     PASS
+   - parseShare ("Tam", "1/1", "1/2", "300/1200" geçerli; "0/2", "3/2" ve sayı
+     45658 geçersiz/uyarılı): PASS
+   - validate() (süren sözleşme uyarısı, rights.share="Evet" boş pay uyarısı,
+     aynı TCKN / farklı ad kart uyuşmazlık uyarısı, rightsIssues): PASS
+   - carryOver() (yeni dönemde hazinePayi taşınması): PASS
+
+3. ZIP paket doğrulama:
+   - Kök dizinde index.html ve tüm kaynak dosyaları Python zipfile ile paketlenir.
+
+DENENMEDİ (TARAYICI / GERÇEK CİHAZ GEREKTİRİR)
+----------------------------------------------
+- Gerçek tarayıcıda / iPhone Safari'de kullaniciAdi change olayı ile ask()
+  penceresinin ("Başka biri" / "Aynı kişi, yazım düzeltmesi" / kapatma) etkileşimli
+  testi.
+- Gerçek .xlsx sözleşme dosyası yükleme, sütun değiştirme, "Ekle" / "Öncekilerin
+  yerine koy" seçimi ve arayüz ön izlemesi.
+- Harita üzerinde süren sözleşmeli parselin toplu "Boş" işleminden reddedilmesi.
+- "Bu mahallenin Word dosyası" ile >20 parselli parçalama, fotoğraflı/fotoğrafsız
+  DOCX üretimi ve Microsoft Word / LibreOffice görünüm kontrolü.
+- Gerçek iPhone Safari çevrimdışı (Service Worker 2.2.0) güncelleme ve 2.1.2
+  verisiyle IndexedDB geçiş testi.
+- Fotoğraf ekleme/kota hatası sırasında touch() / dirty geri alma davranışının
+  tarayıcıda canlı testi.
