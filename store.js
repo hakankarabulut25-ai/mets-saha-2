@@ -65,6 +65,14 @@ export const deletePackage = pkgId => write(async s => {
 
 /** Toplu yükleme: paket yazma, kayıt taşıma ([pkgId, propertyId]) ve eski paket silme TEK işlemde. */
 export const applyBatch = ({ put = [], moves = [], del = [] } = {}) => write(async s => {
+  const seenTargets = new Set();
+  for (const m of moves) {
+    const tk = JSON.stringify([m.toPkgId, m.toPropId]);
+    if (seenTargets.has(tk)) throw Error("Taşıma çakışması: iki kayıt aynı hedefe düşüyor. İşlem iptal edildi.");
+    seenTargets.add(tk);
+    const existing = await req(s.records.get([m.toPkgId, m.toPropId]));
+    if (existing) throw Error("Taşıma çakışması: hedef parselde zaten kayıt var. İşlem iptal edildi.");
+  }
   for (const pk of put) s.packages.put(pk, pk.id);
   for (const m of moves) {
     const rec = structuredClone(m.record);

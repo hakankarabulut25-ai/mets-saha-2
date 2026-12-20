@@ -1,3 +1,22 @@
+METS Saha 2.4.2 (addBatch taşıma güvenliği)
+===========================================
+Yalnız addBatch() içindeki "taşı" seçeneği ve store.js applyBatch() düzeltildi:
+1. Çakışma koruması (app.js, store.js)
+   - Hedef parselde zaten tespit (C.touched) varsa veya iki kaynak kayıt aynı
+     hedefe düşüyorsa kayıt taşınmaz; ikisi de kendi listesinde kalır, eski
+     liste silinmez ve özette "X parselde iki ayrı tespit var, taşınmadı" yazılır.
+   - store.js applyBatch() içinde ikinci güvence: aynı hedefe iki taşıma veya
+     hedef anahtarda mevcut kayıt varsa işlem bütünüyle iptal edilir (abort).
+   - Aynı zeminId'li birden çok hisse satırında önce tasinmazNo, sonra
+     hazinePayi ile tekil hedef aranır; tek aday yoksa taşınmaz.
+
+2. Kısmi taşıma (app.js)
+   - Eski listeden taşınan parseller çıkarılır; yeni Excel'de olmayan veya
+     çakışan parseller (ve varsa tespitleri) eski listede kalır.
+
+3. Sürüm: core.js ve sw.js VERSION = "2.4.2".
+
+
 METS Saha 2.4.1 (2.4.0 denetim düzeltmeleri)
 ============================================
 1. ZIP açma hatası ve Unicode normalleştirme (zip.js, app.js addBatch)

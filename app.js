@@ -1012,20 +1012,60 @@ async function addBatch(files) {
   }
 
   // Seçildiyse ayrı Excel listelerindeki eşleşen parsel/kayıtları ilçe listesine taşıma planı
+  const moveConflicts = [];
+  const partialUpdatePkgIds = new Set();
   if (moveChoice === "move") {
-    for (const srcPk of overlapPks) {
-      const srcRecs = recsBy.get(srcPk.id) || new Map();
-      const targetIds = new Map();
-      for (const td of touchedDist) {
-        const dstPk = nextPacks.get(td.id);
-        for (const dp of dstPk.properties) {
-          for (const n of [dp.zeminId, dp.tasinmazNo]) { const k = C.str(n); if (k) targetIds.set(k, { pk: dstPk, p: dp }); }
+    const claimedTargets = new Set();
+    const targetByNo = new Map();
+    const addT = (k, v) => { if (!k) return; let arr = targetByNo.get(k); if (!arr) { arr = []; targetByNo.set(k, arr); } arr.push(v); };
+    for (const td of touchedDist) {
+      const dstPk = nextPacks.get(td.id);
+      for (const dp of dstPk.properties) {
+        if (C.str(dp.tasinmazNo)) addT(`TN:${C.str(dp.tasinmazNo)}`, { pk: dstPk, p: dp });
+        if (C.str(dp.zeminId)) addT(`ZM:${C.str(dp.zeminId)}`, { pk: dstPk, p: dp });
+      }
+    }
+    const pickTarget = sp => {
+      const tn = C.str(sp.tasinmazNo), zm = C.str(sp.zeminId);
+      if (tn) {
+        const c1 = targetByNo.get(`TN:${tn}`) || [];
+        if (c1.length === 1) return c1[0];
+        if (c1.length > 1) return null;
+      }
+      if (zm) {
+        const c2 = targetByNo.get(`ZM:${zm}`) || [];
+        if (c2.length === 1) return c2[0];
+        if (c2.length > 1) {
+          if (tn) {
+            const byTn = c2.filter(x => C.str(x.p.tasinmazNo) === tn);
+            if (byTn.length === 1) return byTn[0];
+          }
+          const spShare = C.str(sp.hazinePayi).replace(/\s+/g, "").toLowerCase();
+          if (spShare) {
+            const bySh = c2.filter(x => C.str(x.p.hazinePayi).replace(/\s+/g, "").toLowerCase() === spShare);
+            if (bySh.length === 1) return bySh[0];
+          }
+          return null; // tek aday yok -> taşıma
         }
       }
-      let allMoved = true;
+      return null;
+    };
+    for (const srcPk of overlapPks) {
+      const srcRecs = recsBy.get(srcPk.id) || new Map();
+      const stayedProps = [];
+      let movedAny = false;
       for (const sp of srcPk.properties) {
-        const hit = [sp.zeminId, sp.tasinmazNo].map(n => targetIds.get(C.str(n))).find(Boolean);
-        if (!hit) { allMoved = false; continue; }
+        const hit = pickTarget(sp);
+        if (!hit) { stayedProps.push(sp); continue; }
+        const r = srcRecs.get(sp.id);
+        const dstRecs = recsBy.get(hit.pk.id) || new Map();
+        const dstRec = dstRecs.get(hit.p.id);
+        const tk = JSON.stringify([hit.pk.id, hit.p.id]);
+        if (r && C.touched(r) && ((dstRec && C.touched(dstRec)) || claimedTargets.has(tk))) {
+          moveConflicts.push(`${sp.mahalle || ""} ${label(sp)}`.trim());
+          stayedProps.push(sp);
+          continue;
+        }
         // KML ve sözleşmeleri taşı
         if (sp.kml?.mobileAddedAt && C.geometry(sp).length && !C.geometry(hit.p).length) {
           hit.p.geometry = sp.geometry; hit.p.kml = sp.kml;
@@ -1035,10 +1075,25 @@ async function addBatch(files) {
         if (sp.contracts?.length) hit.p.contracts = C.mergeContracts(hit.p.contracts || [], sp.contracts, "add");
         if (!C.str(hit.p.cinsi) && C.str(sp.cinsi)) hit.p.cinsi = sp.cinsi;
         if (!C.str(hit.p.hazinePayi) && C.str(sp.hazinePayi)) hit.p.hazinePayi = sp.hazinePayi;
-        const r = srcRecs.get(sp.id);
-        if (r) moveOps.push({ fromPkgId: srcPk.id, toPkgId: hit.pk.id, fromPropId: sp.id, toPropId: hit.p.id, record: r });
+        if (r) {
+          if (dstRec && C.touched(dstRec)) {
+            moveConflicts.push(`${sp.mahalle || ""} ${label(sp)}`.trim());
+            stayedProps.push(sp);
+            continue;
+          }
+          claimedTargets.add(tk);
+          moveOps.push({ fromPkgId: srcPk.id, toPkgId: hit.pk.id, fromPropId: sp.id, toPropId: hit.p.id, record: r });
+        }
+        movedAny = true;
       }
-      if (allMoved) { delPkgIds.push(srcPk.id); nextPacks.delete(srcPk.id); }
+      if (!stayedProps.length) {
+        delPkgIds.push(srcPk.id);
+        nextPacks.delete(srcPk.id);
+      } else if (movedAny) {
+        const clonedSrc = nextPacks.get(srcPk.id);
+        clonedSrc.properties = stayedProps;
+        partialUpdatePkgIds.add(srcPk.id);
+      }
     }
   }
 
@@ -1070,7 +1125,7 @@ async function addBatch(files) {
     html: `<p><b>${touchedDist.length} ilçe listesi · ${xlMahs.size} mahalle (Excel) · ${kmlFilesCount} KML dosyası</b></p>
       <p>Toplam parsel: <b>${totalP}</b> · Sınırlı: <b>${withGeo}</b> · Sınırsız: <b>${totalP - withGeo}</b> · Eşleşen poligon: <b>${kmlMatched}</b>${deskKept ? ` · Masaüstü sınırı korundu: <b>${deskKept}</b>` : ""}</p>
       ${keptTotal || goneTotal ? `<p>Yeni Excel'de olmayan <b>${keptTotal}</b> tespitli taşınmaz korundu, <b>${goneTotal}</b> taşınmaz listeden çıkacak.</p>` : ""}
-      ${moveOps.length ? `<p>Taşınacak kayıt: <b>${moveOps.length}</b> (${delPkgIds.length} eski liste silinecek).</p>` : ""}
+      ${moveOps.length ? `<p>Taşınacak kayıt: <b>${moveOps.length}</b> (${delPkgIds.length} eski liste silinecek).</p>` : ""}${moveConflicts.length ? `<p class="bad"><b>${moveConflicts.length} parselde iki ayrı tespit var, taşınmadı:</b> ${esc(moveConflicts.slice(0, 20).join(", "))}</p>` : ""}
       ${noKmlMah.length ? `<p><b>KML'si olmayan mahalle (${noKmlMah.length}):</b> ${esc(noKmlMah.slice(0, 10).map(x => x.split("|")[1]).join(", "))}</p>` : ""}
       ${noXlMah.length ? `<p><b>Excel'i olmayan KML (${noXlMah.length}):</b> ${esc(noXlMah.slice(0, 10).map(x => x.split("|")[1]).join(", "))}</p>` : ""}
       ${unmatched.length ? `<details><summary>Listede yok (${unmatched.length})</summary>${ul(unmatched)}</details>` : ""}
@@ -1079,7 +1134,7 @@ async function addBatch(files) {
   });
   if (!ok) return;
 
-  const putList = [...touchedPkgIds].map(id => nextPacks.get(id)).filter(Boolean);
+  const putList = [...new Set([...touchedPkgIds, ...partialUpdatePkgIds])].map(id => nextPacks.get(id)).filter(Boolean);
   try {
     await S.applyBatch({ put: putList, moves: moveOps, del: delPkgIds });
   } catch (e) {

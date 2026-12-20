@@ -1,26 +1,31 @@
-METS Saha 2.4.1 — Test Raporu
+METS Saha 2.4.2 — Test Raporu
 =============================
-Ortam: Node.js v18.20.4 (tarayıcısız komut satırı; DOMParser ve IndexedDB yok)
+Ortam: Node.js v18.20.4 (tarayıcısız komut satırı; IndexedDB yok)
 
 ÇALIŞTIRILAN TEST ÇIKTISI
 -------------------------
 === node --check ===
-core.js, store.js, excel.js, docx.js, exif.js, zip.js, app.js, sw.js: OK
+OK syntax: core.js
+OK syntax: store.js
+OK syntax: excel.js
+OK syntax: docx.js
+OK syntax: exif.js
+OK syntax: zip.js
+OK syntax: app.js
+OK syntax: sw.js
 
-=== test_241.mjs ===
-PASS: VERSION === 2.4.1 in core.js and sw.js
-PASS: a) Gerçek alt klasörlü ZIP: openZip().names() + .get() + NFD->NFC ilçe tespiti + xlsx okuma
-PASS: b) Tespitli parseli içermeyen yeni Excel: parsel ve tespit listede kalıyor
-PASS: c) Önce tek Excel + tespit + fotoğraf, sonra ilçe listesi ve taşıma planı
-PASS: d) Masaüstü sınırı olan METS paketi korunuyor (mobileAddedAt yok, status matched)
-PASS: e) Mahallesiz KML '100 ada 6 parsel' (baştaki sıfır '06' = '6') kontrol uyarısıyla eşleşiyor ve METS alanlarını yazıyor
+=== test_242.mjs ===
+PASS: VERSION === 2.4.2 in core.js and sw.js
+PASS: a) İki listede aynı parselde farklı tespit + 'taşı': iki tespit de duruyor, eski liste silinmiyor
+PASS: b) Eski listede 7, yeni Excel'de 5 parsel: eski listede yalnız 2 parsel ve tespitleri kalıyor
+PASS: c) Fotoğraflı tek tespit: eksiksiz taşınıyor ve eski liste siliniyor
+PASS: store.js applyBatch içinde hedef çakışma ve duplicate target abort kontrolü mevcut
 
-ALL 6 2.4.1 TESTS PASSED!
+ALL 5 2.4.2 TESTS PASSED!
 
 DENENMEDİ (TARAYICI / GERÇEK CİHAZ GEREKTİRİR)
 ----------------------------------------------
-- Node.js'de DOMParser bulunmadığı için addBatch() içinde readXlsx() / readKml()
-  tarayıcı uçtan uca akışı ve gerçek DOM penceresi.
-- Gerçek IndexedDB üzerinde applyBatch() atomik işlem + hata geri alma testi.
-- iPhone Safari'de alt klasörlü gerçek ZIP yükleme, taşıma ve Service Worker
-  2.4.1 güncelleme testi.
+- Gerçek IndexedDB üzerinde applyBatch() abort/rollback testi.
+- iPhone Safari'de gerçek ZIP + ayrı Excel listesiyle "taşı" ve kısmi taşıma
+  akışının arayüzde canlı testi.
+- Service Worker 2.4.2 güncellemesi.
