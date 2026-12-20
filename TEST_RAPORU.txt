@@ -1,23 +1,35 @@
-METS Saha 2.3.0 — Test Raporu
+METS Saha 2.3.1 — Test Raporu
 =============================
 Ortam: Node.js v18.20.4 (tarayıcısız komut satırı)
 
-ÇALIŞTIRILAN TESTLER (GEÇTİ)
------------------------------
-1. Sözdizimi denetimi (node --check):
-   - core.js, store.js, excel.js, docx.js, exif.js, zip.js, app.js, sw.js: OK
-2. Birim testleri (test_230.mjs — 3/3 PASS):
-   - core.js ve sw.js VERSION === "2.3.0": PASS
-   - guessColumns/rowsToProperties: gerçek TAKPAS başlıkları (zeminId=5,
-     tasinmazNo=7, pay=9, payda=10), pay/payda birleştirme ve İl/İlçe
-     varsayılanı: PASS
-   - applyKml: boş p.cinsi doldurma, dolu p.cinsi ezmeme: PASS
-3. ZIP paket doğrulama:
-   - Kök dizinde index.html ve .nojekyll dahil tüm dosyalar doğrulandı.
+ÇALIŞTIRILAN TEST ÇIKTISI
+-------------------------
+=== node --check ===
+OK syntax: core.js
+OK syntax: store.js
+OK syntax: excel.js
+OK syntax: docx.js
+OK syntax: exif.js
+OK syntax: zip.js
+OK syntax: app.js
+OK syntax: sw.js
+
+=== test_231.mjs ===
+PASS: VERSION === 2.3.1 in core.js and sw.js
+PASS: a) Aynı zeminId, tasinmazNo 5001 ve 5002, pay 1/4 ve 1/4 -> 2 kayıt
+PASS: a-ek) tasinmazNo yok, zeminId aynı, pay/payda farklı -> ayrı hisse + uyarı; tam tekrar -> atlanır
+PASS: b) İlçesiz, numarasız eski liste + ilçeli, zeminId'li yeni liste -> 2/2 eşleşme, kimlik korunur
+PASS: c) Tek Pay sütunu '1/2' ve 'Tam' korunur; 1.200/2.400 ve 1,00/2,00 temizlenir; boş payda uyarılır
+PASS: d) KML'den gelen cinsi, liste yenilenince korunur
+PASS: e) Aynı mahalle/ada/parsel iki ilçede varsa otomatik eşleşme yok
+
+ALL 7 2.3.1 TESTS PASSED!
 
 DENENMEDİ (TARAYICI / GERÇEK CİHAZ GEREKTİRİR)
 ----------------------------------------------
-- Gerçek tarayıcıda / iPhone Safari'de AZİZİYE TAKPAS Excel + AZİZİYE ADAÇAY
-  ve AĞCAKENT KML dosyalarının yüklenip haritada görüntülenmesi.
-- Varsayılan İl / İlçe kutularının arayüzde canlı kullanımı.
-- Service Worker 2.3.0 güncellemesi ve 5 sekmeli ana menü yerleşimi.
+- Gerçek tarayıcıda / iPhone Safari'de checkUpd() sırasında reg.installing
+  durumunun canlı gözlemlenmesi.
+- Gerçek tarayıcıda idCheck "Aynı kişi" tıklanınca kişi kartı bağının DOM ve
+  IndexedDB'de yeniden açılış sonrası doğrulanması.
+- Gerçek .xlsx dosyalarının tarayıcıdan yüklenip harita/KML ile görsel testi.
+- Service Worker 2.3.1 güncelleme ve GitHub Pages (.nojekyll) yayın testi.

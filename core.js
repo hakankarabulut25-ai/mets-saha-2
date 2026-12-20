@@ -1,7 +1,7 @@
 // METS Saha 2 — çekirdek: biçimler, alan/mesafe hesabı, KML, doğrulama, METS dosya biçimi.
 // Bu dosya ekrana dokunmaz; bütün hesaplar burada durur.
 
-export const VERSION = "2.3.0";
+export const VERSION = "2.3.1";
 export const MAX_PHOTOS = 12;
 export const RESULTS = ["Boş-kullanılmıyor", "İşgalli", "Kısmen işgalli", "Kamu kullanımında", "Sınır ihtilafı", "Yerinde tespit edilemedi"];
 export const OCCUPIED = ["İşgalli", "Kısmen işgalli"];
@@ -585,6 +585,21 @@ export function matchLists(old, next) {
   for (const p of next) { const o = id.get(p.id); if (o && (!spot(o) || !spot(p) || spot(o) === spot(p))) take(p, o); }
   for (const p of next) for (const n of noOf(p)) take(p, no.get(n));
   for (const p of next) { const k = spot(p), o = k && nextAt.get(k) === 1 ? at.get(k) : null; if (o && !(noOf(o).length && noOf(p).length && !noOf(p).some(n => noOf(o).includes(n)))) take(p, o); }
+  // Son adım: taraflardan birinin ilçesi boşsa mahalle+ada+parsel ile (iki tarafta da tekilse) eşleştir
+  const spotNoIlce = p => { const m = placeName(p?.mahalle), a = str(p?.ada), pr = str(p?.parsel); return m && pr ? [m, a, pr].join("|") : ""; };
+  const oldNoI = new Map(), nextNoI = new Map();
+  for (const o of old) if (!used.has(o)) { const k = spotNoIlce(o); if (k) oldNoI.set(k, oldNoI.has(k) ? null : o); }
+  for (const p of next) if (!out.has(p)) { const k = spotNoIlce(p); if (k) nextNoI.set(k, (nextNoI.get(k) || 0) + 1); }
+  for (const p of next) {
+    if (out.has(p)) continue;
+    const k = spotNoIlce(p), o = k && nextNoI.get(k) === 1 ? oldNoI.get(k) : null;
+    if (!o) continue;
+    const i1 = placeName(o.ilce), i2 = placeName(p.ilce);
+    if (i1 && i2 && i1 !== i2) continue;
+    if (i1 && i2) continue; // ikisi de doluysa önceki adımda denenmişti
+    if (noOf(o).length && noOf(p).length && !noOf(p).some(n => noOf(o).includes(n))) continue;
+    take(p, o);
+  }
   return out;
 }
 /** Listeyi yeniler; telefondaki kayıtların bağlı olduğu kimlik ve elle eklenen KML korunur. */
@@ -592,7 +607,7 @@ export function mergePackage(old, next) {
   const m = matchLists(old.properties, next.properties), kept = new Set([...m.values()].map(o => o.id)), taken = new Set(kept);
   const properties = next.properties.map(p => {
     const o = m.get(p), q = { ...p, srcId: p.srcId || p.id };
-    if (o) { q.id = o.id; if (o.kml?.mobileAddedAt && geometry(o).length && !(geometry(p).length && !kmlNeedsReview(p))) { q.geometry = o.geometry; q.kml = o.kml; const hs = parcelHoles(o); if (hs.length) q.holes = hs; else delete q.holes; } if (o.contracts?.length) q.contracts = mergeContracts(o.contracts, q.contracts || [], "add"); if (q.hazinePayi === undefined || q.hazinePayi === "") { if (o.hazinePayi != null && o.hazinePayi !== "") q.hazinePayi = o.hazinePayi; } }
+    if (o) { q.id = o.id; if (o.kml?.mobileAddedAt && geometry(o).length && !(geometry(p).length && !kmlNeedsReview(p))) { q.geometry = o.geometry; q.kml = o.kml; const hs = parcelHoles(o); if (hs.length) q.holes = hs; else delete q.holes; } if (o.contracts?.length) q.contracts = mergeContracts(o.contracts, q.contracts || [], "add"); if (q.hazinePayi === undefined || q.hazinePayi === "") { if (o.hazinePayi != null && o.hazinePayi !== "") q.hazinePayi = o.hazinePayi; } if (!str(q.cinsi) && str(o.cinsi)) q.cinsi = o.cinsi; }
     else { while (taken.has(q.id)) q.id += "+"; taken.add(q.id); }
     return q;
   });

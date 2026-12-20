@@ -58,8 +58,19 @@ export function guessColumns(rows) {
   return best;
 }
 const cell = v => String(v ?? "").trim();
+function cleanSharePart(v) {
+  const s = cell(v).replace(/\s+/g, "");
+  if (!s) return "";
+  // "1.200" / "2.400" (binlik ayraç) -> "1200" / "2400"
+  if (/^\d{1,3}(\.\d{3})+$/.test(s)) return s.replace(/\./g, "");
+  // "1,00" / "2,00" (ondalık sıfır) -> "1" / "2"
+  if (/^\d+,0+$/.test(s)) return s.split(",")[0];
+  if (/^\d+\.0+$/.test(s)) return s.split(".")[0];
+  return s;
+}
 export function rowsToProperties(rows, head, map, defaults = {}) {
-  const props = [], problems = [], ids = new Map();
+  const props = [], problems = [], ids = new Map(), seen = new Map();
+  const hasPayda = map.payda >= 0;
   rows.slice(head + 1).forEach((r, i) => {
     const line = head + 2 + i, o = {};
     for (const [k] of FIELDS) o[k] = map[k] >= 0 ? (k === "yuzolcumu" || k === "hazinePayi" ? r[map[k]] ?? "" : cell(r[map[k]])) : "";
@@ -67,14 +78,44 @@ export function rowsToProperties(rows, head, map, defaults = {}) {
     if (!o.parsel) { problems.push(`${line}. satır: parsel numarası yok, atlandı`); return; }
     if (!o.il && defaults.il) o.il = cell(defaults.il);
     if (!o.ilce && defaults.ilce) o.ilce = cell(defaults.ilce);
-    const pv = cell(o.pay), pd = cell(o.payda);
-    if ((o.hazinePayi === "" || o.hazinePayi == null) && pv && pd) o.hazinePayi = `${pv}/${pd}`;
+    const pvRaw = cell(o.pay), pdRaw = cell(o.payda);
+    const pv = cleanSharePart(pvRaw), pd = cleanSharePart(pdRaw);
+    if (o.hazinePayi === "" || o.hazinePayi == null) {
+      if (!hasPayda && pvRaw) {
+        // Tek "Pay" sütunu: "1/2", "Tam" gibi doğrudan hazinePayi
+        o.hazinePayi = pvRaw;
+      } else if (pv && pd) {
+        o.hazinePayi = `${pv}/${pd}`;
+      } else if (pvRaw && !pdRaw) {
+        o.hazinePayi = pvRaw;
+        problems.push(`${line}. satır: ${o.ada || "—"}/${o.parsel} pay dolu (${pvRaw}) ama payda boş, kontrol edin`);
+      }
+    }
     delete o.pay; delete o.payda;
-    const keyId = o.zeminId || o.tasinmazNo;
-    const base = keyId ? `T-${keyId}` : `P-${[o.il, o.ilce, o.mahalle, o.ada, o.parsel].map(norm).join("|")}`;
-    if (ids.has(base)) { problems.push(`${line}. satır: ${o.ada || "—"}/${o.parsel}, ${ids.get(base)}. satırın tekrarı, atlandı`); return; }
+    const yz = typeof o.yuzolcumu === "number" ? o.yuzolcumu.toLocaleString("tr-TR", { maximumFractionDigits: 2 }) : o.yuzolcumu;
+    const keyId = o.tasinmazNo || o.zeminId;
+    let base = keyId ? `T-${keyId}` : `P-${[o.il, o.ilce, o.mahalle, o.ada, o.parsel].map(norm).join("|")}`;
+    const fullSig = JSON.stringify([o.il, o.ilce, o.mahalle, o.ada, o.parsel, yz, o.cinsi, o.tasinmazNo, o.zeminId, o.hazinePayi].map(norm));
+    if (seen.has(fullSig)) {
+      problems.push(`${line}. satır: ${o.ada || "—"}/${o.parsel}, ${seen.get(fullSig)}. satırın tekrarı, atlandı`);
+      return;
+    }
+    if (ids.has(base)) {
+      const prevProp = props.find(x => x.id === base);
+      if (!o.tasinmazNo && o.zeminId && prevProp && norm(prevProp.hazinePayi) !== norm(o.hazinePayi)) {
+        const shareSlug = norm(o.hazinePayi).replace(/\s+/g, "") || `s${line}`;
+        base = `${base}~${shareSlug}`;
+        let k = 2;
+        while (ids.has(base)) base = `${base}_${k++}`;
+        problems.push(`${line}. satır: ${o.ada || "—"}/${o.parsel} aynı parselde ayrı hisse (${o.hazinePayi || "pay boş"}) olarak eklendi`);
+      } else {
+        problems.push(`${line}. satır: ${o.ada || "—"}/${o.parsel}, ${ids.get(base)}. satırın tekrarı, atlandı`);
+        return;
+      }
+    }
     ids.set(base, line);
-    props.push({ id: base, key: base, ...o, yuzolcumu: typeof o.yuzolcumu === "number" ? o.yuzolcumu.toLocaleString("tr-TR", { maximumFractionDigits: 2 }) : o.yuzolcumu, zeminId: o.zeminId || "", geometry: [], kml: {}, report: {} });
+    seen.set(fullSig, line);
+    props.push({ id: base, key: base, ...o, yuzolcumu: yz, zeminId: o.zeminId || "", geometry: [], kml: {}, report: {} });
   });
   return { props, problems };
 }

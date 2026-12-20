@@ -1,3 +1,36 @@
+METS Saha 2.3.1 (2.3.0 denetim düzeltmeleri)
+============================================
+1. Hisse satırı kaybı (excel.js rowsToProperties)
+   - Kimlik önceliği: tasinmazNo -> T-<tasinmazNo>, zeminId -> T-<zeminId>,
+     ikisi de yoksa P-... biçimi.
+   - tasinmazNo boş, zeminId aynı, pay/payda farklıysa satır atılmaz;
+     deterministik ayrı kimlikle eklenir ve "aynı parselde ayrı hisse" uyarısı
+     verilir. Tüm alanları aynı olan satır tekrar sayılıp uyarıyla atlanır.
+   - Paylar kendiliğinden toplanmaz; matchKml aynı zeminId'li tüm kayıtlara
+     sınır uygular.
+
+2. Eski liste eşleştirme (core.js matchLists / mergePackage)
+   - Son adım olarak taraflardan birinin ilçesi boşsa mahalle+ada+parsel ile
+     yalnızca iki listede de tek aday varsa ve numaralar çelişmiyorsa eşleşir.
+   - İki tarafta da ilçe dolu ve farklıysa eşleştirilmez.
+
+3. Tek "Pay" sütunu ve sayı temizliği (excel.js)
+   - Payda sütunu yoksa tek "Pay" değeri doğrudan hazinePayi olur ("1/2",
+     "Tam"). Pay dolu, payda boşsa değer silinmez ve uyarı gösterilir.
+   - "1.200"/"2.400" -> 1200/2400; "1,00"/"2,00" -> 1/2.
+
+4. KML cinsi korunması (core.js mergePackage)
+   - Yeni listede cinsi boşsa eskisindeki cinsi korunur.
+
+5. checkUpd ve idCheckSame (app.js)
+   - checkUpd: reg.installing varken "Yeni sürüm indiriliyor…" mesajı verilir;
+     "Güncel sürüm çalışıyor" yalnızca installing ve waiting yoksa çıkar.
+   - idCheckSame: idCheckPid (yoksa aynı kimlik no'lu kart) üzerinden personId
+     eski karta geri bağlanır, numara korunur, idCheck temizlenir.
+
+6. Sürüm: core.js ve sw.js VERSION = "2.3.1".
+
+
 METS Saha 2.3.0 (TAKPAS + KML uyumu)
 ====================================
 1. TAKPAS pay / payda ve zeminId düzeltmesi (excel.js)

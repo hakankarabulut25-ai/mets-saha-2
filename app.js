@@ -611,7 +611,7 @@ function applyPerson(x) {
     kid.value = showIdFull || !raw ? raw : C.maskId(raw);
     kid.readOnly = !showIdFull && !!raw;
   }
-  delete r.saha.idCheck; cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi); cur.lastPid = r.saha.personId || "";
+  delete r.saha.idCheck; delete r.saha.idCheckPid; cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi); cur.lastPid = r.saha.personId || "";
   touch(); renderWho(); renderOcc(); renderSign();
 }
 async function pickPerson() {
@@ -1052,8 +1052,19 @@ const ACT = {
   async gps() { try { const g = await goodGps(cur.p); if (!g) return; cur.r.saha.gps = { ...g }; touch(); renderPlace(); toast(`Konum kaydedildi (±${Math.round(g.accuracy)} m).`); } catch (e) { toast(e.message, 6000); } },
   async entry() { try { const g = await goodGps({ ...cur.p, geometry: [] }); if (!g) return; const d = C.geometry(cur.p).length ? C.distanceToParcel([g.lon, g.lat], C.geometry(cur.p), C.parcelHoles(cur.p)) : 0; if (d > 250 && !await confirmBox("Parselden uzaktasınız", `Giriş noktası parsele ${C.fmtDist(d)} uzakta olacak.`, "Yine de kaydet")) return; cur.r.saha.entryPoint = { lat: g.lat, lon: g.lon, accuracy: g.accuracy, at: g.at }; touch(); toast("Giriş noktası kaydedildi; yol tarifi buraya götürür."); } catch (e) { toast(e.message, 6000); } },
   round: startRound, roundUndo: cancelRound, same: sameAsBefore, past: openPast, addDate: () => addDating(), delDate: b => delDating(b.dataset.id), pickWho: pickPerson, unkWho: unknownPerson, person: b => personCard(b.dataset.id), sugWho: b => applyPerson(people.find(x => x.id === b.dataset.id)),
-  idCheckOther() { if (!cur || locked()) return; const r = cur.r; r.report.kullaniciKimlik = ""; r.report.kullaniciAdres = ""; delete r.saha.personId; delete r.saha.personDesc; delete r.saha.idCheck; cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi); cur.lastPid = ""; const kid = $('[name="kullaniciKimlik"]', $("#v-rec")), adr = $('[name="kullaniciAdres"]', $("#v-rec")); if (kid) { kid.value = ""; kid.readOnly = false; } if (adr) adr.value = ""; touch(); renderWho(); renderOcc(); renderSign(); },
-  idCheckSame() { if (!cur || locked()) return; const r = cur.r; delete r.saha.idCheck; cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi); touch(); renderWho(); renderOcc(); }, rephoto: b => rephoto(b.dataset.id), takip: b => editTakip(b.dataset.pk, b.dataset.id, b.dataset.rd), ics: outIcs, leave: leaveVillage, placeWord: outPlaceWord, addContracts: () => { if (!pkg) return ask({ title: "Önce taşınmaz listesi ekleyin", text: "Sözleşmeler listedeki parsellerle eşleştirilir." }); $("#contractFile").click(); }, word: b => outWord(b.dataset.id), wordRec: () => outWordRecord(), openRec: async b => { if (b.dataset.pk !== pkg?.id) await usePackage(b.dataset.pk); $("#dlg").open && $("#dlg").close(); go(`#/t/${encodeURIComponent(b.dataset.id)}`); },
+  idCheckOther() { if (!cur || locked()) return; const r = cur.r; r.report.kullaniciKimlik = ""; r.report.kullaniciAdres = ""; delete r.saha.personId; delete r.saha.personDesc; delete r.saha.idCheck; delete r.saha.idCheckPid; cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi); cur.lastPid = ""; const kid = $('[name="kullaniciKimlik"]', $("#v-rec")), adr = $('[name="kullaniciAdres"]', $("#v-rec")); if (kid) { kid.value = ""; kid.readOnly = false; } if (adr) adr.value = ""; touch(); renderWho(); renderOcc(); renderSign(); },
+  idCheckSame() {
+    if (!cur || locked()) return;
+    const r = cur.r, kid = C.str(r.report.kullaniciKimlik).replace(/\s/g, "");
+    const oldPid = r.saha.idCheckPid || (kid ? people.find(q => q.kimlik && C.str(q.kimlik) === kid)?.id : "") || "";
+    if (oldPid && people.some(q => q.id === oldPid)) {
+      const card = people.find(q => q.id === oldPid);
+      r.saha.personId = card.id; r.saha.personDesc = card.desc || ""; cur.lastPid = card.id;
+    }
+    delete r.saha.idCheck; delete r.saha.idCheckPid;
+    cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi);
+    touch(); renderWho(); renderOcc();
+  }, rephoto: b => rephoto(b.dataset.id), takip: b => editTakip(b.dataset.pk, b.dataset.id, b.dataset.rd), ics: outIcs, leave: leaveVillage, placeWord: outPlaceWord, addContracts: () => { if (!pkg) return ask({ title: "Önce taşınmaz listesi ekleyin", text: "Sözleşmeler listedeki parsellerle eşleştirilir." }); $("#contractFile").click(); }, word: b => outWord(b.dataset.id), wordRec: () => outWordRecord(), openRec: async b => { if (b.dataset.pk !== pkg?.id) await usePackage(b.dataset.pk); $("#dlg").open && $("#dlg").close(); go(`#/t/${encodeURIComponent(b.dataset.id)}`); },
   onMap: () => { sel = cur.p.id; bulk = false; const g = C.geometry(cur.p); mapFit = false; if (!place().includes(cur.p)) { ui.ilce = cur.p.ilce || ""; ui.mah = cur.p.mahalle || ""; } fitTo = [g, [60, 120], 19]; go("#/harita"); },
   async kmlOk() { if (!await confirmBox("Parsel sınırı doğru mu?", `${cur.p.kml.message || ""}\n\nHaritada kontrol ettiyseniz onaylayın.`, "Sınır doğru")) return; cur.p.kml = { ...cur.p.kml, status: "matched", message: "Sahada elle onaylandı", confirmedAt: nowIso(), mobileAddedAt: cur.p.kml.mobileAddedAt || nowIso() }; await S.putPackage(pkg); renderPlace(); },
   async draw() { await flush(); startDraw(cur.p); }, oneKml: () => $("#kmlFile").click(),
@@ -1070,7 +1081,7 @@ const ACT = {
       const reg = await navigator.serviceWorker.getRegistration();
       if (!reg) return toast(`Yüklü sürüm: v${C.VERSION}`);
       await reg.update();
-      toast(waiting || reg.waiting ? "Yeni sürüm hazır, üstteki çubuktan yenileyin." : `Güncel sürüm çalışıyor (v${C.VERSION}).`, 4000);
+      toast(waiting || reg.waiting ? "Yeni sürüm hazır, üstteki çubuktan yenileyin." : reg.installing ? "Yeni sürüm indiriliyor…" : `Güncel sürüm çalışıyor (v${C.VERSION}).`, 4000);
     } catch { toast(`Çevrimdışı veya kontrol edilemedi (v${C.VERSION}).`, 4000); }
   },
   toggleSun: b => { const on = document.body.classList.toggle("sun"); pref("sun", on); b.setAttribute("aria-pressed", on); },
@@ -1085,7 +1096,7 @@ document.addEventListener("input", e => {
   if (locked()) return; const r = cur.r;
   if (t.name) {
     if (t.name === "kullaniciKimlik" && t.value.includes("*")) return;
-    if (t.name === "kullaniciKimlik") delete r.saha.idCheck;
+    if (t.name === "kullaniciKimlik") delete r.saha.idCheck; delete r.saha.idCheckPid;
     if (t.name === "kullaniciAdi") {
       if (!cur.prevPerson && r.saha.personId) {
         const card = people.find(q => q.id === r.saha.personId);
@@ -1094,10 +1105,10 @@ document.addEventListener("input", e => {
       r.report.kullaniciAdi = t.value;
       const pv = cur.prevPerson;
       if (pv && C.str(t.value) === pv.name) {
-        r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck;
+        r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck; delete r.saha.idCheckPid;
       } else {
         delete r.saha.personId; delete r.saha.personDesc;
-        if (pv && (pv.kimlik || pv.adres)) r.saha.idCheck = pv.name;
+        if (pv && (pv.kimlik || pv.adres)) { r.saha.idCheck = pv.name; r.saha.idCheckPid = pv.id; }
       }
       renderWho();
     } else {
@@ -1121,13 +1132,13 @@ document.addEventListener("change", async e => {
   const c = cur, r = c.r, pv = c.prevPerson, newName = C.str(t.value);
   if (!pv) { c.lastAdi = newName; return; }
   if (newName === pv.name) {
-    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck;
+    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck; delete r.saha.idCheckPid;
     c.lastAdi = pv.name; c.lastPid = pv.id; c.prevPerson = null;
     touch(); renderWho(); renderOcc(); return;
   }
   const hasInfo = !!(pv.kimlik || pv.adres || C.str(r.report.kullaniciKimlik) || C.str(r.report.kullaniciAdres));
   if (!hasInfo) {
-    delete r.saha.idCheck; c.lastAdi = newName; c.lastPid = ""; c.prevPerson = null;
+    delete r.saha.idCheck; delete r.saha.idCheckPid; c.lastAdi = newName; c.lastPid = ""; c.prevPerson = null;
     touch(); renderWho(); renderOcc(); return;
   }
   const v = await ask({
@@ -1139,18 +1150,18 @@ document.addEventListener("change", async e => {
   const kid = $('[name="kullaniciKimlik"]', $("#v-rec")), adr = $('[name="kullaniciAdres"]', $("#v-rec"));
   if (v === "other") {
     r.report.kullaniciKimlik = ""; r.report.kullaniciAdres = "";
-    delete r.saha.personId; delete r.saha.personDesc; delete r.saha.idCheck;
+    delete r.saha.personId; delete r.saha.personDesc; delete r.saha.idCheck; delete r.saha.idCheckPid;
     c.lastAdi = newName; c.lastPid = "";
     if (kid) { kid.value = ""; kid.readOnly = false; }
     if (adr) adr.value = "";
     touch(); renderWho(); renderOcc(); renderSign();
   } else if (v === "same") {
-    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck;
+    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck; delete r.saha.idCheckPid;
     c.lastAdi = newName; c.lastPid = pv.id;
     touch(); renderWho(); renderOcc();
   } else {
     r.report.kullaniciAdi = pv.name; r.report.kullaniciKimlik = pv.kimlik; r.report.kullaniciAdres = pv.adres;
-    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck;
+    r.saha.personId = pv.id; r.saha.personDesc = pv.desc; delete r.saha.idCheck; delete r.saha.idCheckPid;
     t.value = pv.name;
     if (kid) { kid.value = showIdFull || !pv.kimlik ? pv.kimlik : C.maskId(pv.kimlik); kid.readOnly = !showIdFull && !!pv.kimlik; }
     if (adr) adr.value = pv.adres;
