@@ -1,4 +1,4 @@
-METS Saha 2.2.2 — Test Raporu
+METS Saha 2.3.0 — Test Raporu
 =============================
 Ortam: Node.js v18.20.4 (tarayıcısız komut satırı)
 
@@ -6,15 +6,18 @@ Ortam: Node.js v18.20.4 (tarayıcısız komut satırı)
 -----------------------------
 1. Sözdizimi denetimi (node --check):
    - core.js, store.js, excel.js, docx.js, exif.js, zip.js, app.js, sw.js: OK
-2. Sürüm doğrulaması:
-   - core.js ve sw.js VERSION === "2.2.2": PASS
+2. Birim testleri (test_230.mjs — 3/3 PASS):
+   - core.js ve sw.js VERSION === "2.3.0": PASS
+   - guessColumns/rowsToProperties: gerçek TAKPAS başlıkları (zeminId=5,
+     tasinmazNo=7, pay=9, payda=10), pay/payda birleştirme ve İl/İlçe
+     varsayılanı: PASS
+   - applyKml: boş p.cinsi doldurma, dolu p.cinsi ezmeme: PASS
 3. ZIP paket doğrulama:
    - Kök dizinde index.html ve .nojekyll dahil tüm dosyalar doğrulandı.
 
 DENENMEDİ (TARAYICI / GERÇEK CİHAZ GEREKTİRİR)
 ----------------------------------------------
-- iPhone Safari'de 5 sekmeli alt çubuğun (Menü, Parseller, Harita, İşler,
-  Dosyalar) 375px/390px genişlikte yerleşimi ve Ana Menü kartlarının canlı
-  görünümü.
-- "Sürüm kontrol et" düğmesi ve Service Worker 2.2.2 güncelleme akışı.
-- Güneş modunda yeni menü kartları ve sürüm rozeti kontrastı.
+- Gerçek tarayıcıda / iPhone Safari'de AZİZİYE TAKPAS Excel + AZİZİYE ADAÇAY
+  ve AĞCAKENT KML dosyalarının yüklenip haritada görüntülenmesi.
+- Varsayılan İl / İlçe kutularının arayüzde canlı kullanımı.
+- Service Worker 2.3.0 güncellemesi ve 5 sekmeli ana menü yerleşimi.

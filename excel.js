@@ -40,8 +40,11 @@ export const FIELDS = [
   ["parsel", "Parsel", ["parsel", "parsel no"]],
   ["yuzolcumu", "Yüzölçümü", ["yuzolcumu", "yuzolcumu m2", "yuz olcumu", "alan", "alan m2", "alani", "tapu alani", "yuzolcum"]],
   ["cinsi", "Cinsi / Nitelik", ["cinsi", "cins", "nitelik", "niteligi", "vasfi", "tapu cinsi", "ana tasinmaz nitelik"]],
-  ["tasinmazNo", "Taşınmaz / Zemin No", ["tasinmaz no", "tasinmazno", "zemin no", "zemin id", "zeminid", "takbis no", "takbisno", "dosya no"]],
-  ["hazinePayi", "Hazine Payı", ["hazine payi", "hisse", "pay payda", "hazine hissesi", "pay"]]
+  ["tasinmazNo", "Taşınmaz No", ["tasinmaz no", "tasinmazno", "dosya no"]],
+  ["zeminId", "Zemin ID / TAKBİS No", ["zemin id", "zeminid", "zemin no", "takbis no", "takbisno"]],
+  ["hazinePayi", "Hazine Payı", ["hazine payi", "hisse", "pay payda", "hazine hissesi"]],
+  ["pay", "Pay (TAKPAS)", ["pay", "hazine pay"]],
+  ["payda", "Payda (TAKPAS)", ["payda", "hazine payda"]]
 ];
 const norm = v => String(v ?? "").toLocaleLowerCase("tr-TR").replace(/[çğıöşüâîû²]/g, c => ({ ç: "c", ğ: "g", ı: "i", ö: "o", ş: "s", ü: "u", â: "a", î: "i", û: "u", "²": "2" })[c]).replace(/[^a-z0-9]+/g, " ").trim();
 /** Başlık satırını ve sütunları tahmin eder. */
@@ -55,17 +58,23 @@ export function guessColumns(rows) {
   return best;
 }
 const cell = v => String(v ?? "").trim();
-export function rowsToProperties(rows, head, map) {
+export function rowsToProperties(rows, head, map, defaults = {}) {
   const props = [], problems = [], ids = new Map();
   rows.slice(head + 1).forEach((r, i) => {
     const line = head + 2 + i, o = {};
     for (const [k] of FIELDS) o[k] = map[k] >= 0 ? (k === "yuzolcumu" || k === "hazinePayi" ? r[map[k]] ?? "" : cell(r[map[k]])) : "";
     if (!Object.values(o).some(v => v !== "")) return;
     if (!o.parsel) { problems.push(`${line}. satır: parsel numarası yok, atlandı`); return; }
-    const base = o.tasinmazNo ? `T-${o.tasinmazNo}` : `P-${[o.il, o.ilce, o.mahalle, o.ada, o.parsel].map(norm).join("|")}`;
+    if (!o.il && defaults.il) o.il = cell(defaults.il);
+    if (!o.ilce && defaults.ilce) o.ilce = cell(defaults.ilce);
+    const pv = cell(o.pay), pd = cell(o.payda);
+    if ((o.hazinePayi === "" || o.hazinePayi == null) && pv && pd) o.hazinePayi = `${pv}/${pd}`;
+    delete o.pay; delete o.payda;
+    const keyId = o.zeminId || o.tasinmazNo;
+    const base = keyId ? `T-${keyId}` : `P-${[o.il, o.ilce, o.mahalle, o.ada, o.parsel].map(norm).join("|")}`;
     if (ids.has(base)) { problems.push(`${line}. satır: ${o.ada || "—"}/${o.parsel}, ${ids.get(base)}. satırın tekrarı, atlandı`); return; }
     ids.set(base, line);
-    props.push({ id: base, key: base, ...o, yuzolcumu: typeof o.yuzolcumu === "number" ? o.yuzolcumu.toLocaleString("tr-TR", { maximumFractionDigits: 2 }) : o.yuzolcumu, zeminId: "", geometry: [], kml: {}, report: {} });
+    props.push({ id: base, key: base, ...o, yuzolcumu: typeof o.yuzolcumu === "number" ? o.yuzolcumu.toLocaleString("tr-TR", { maximumFractionDigits: 2 }) : o.yuzolcumu, zeminId: o.zeminId || "", geometry: [], kml: {}, report: {} });
   });
   return { props, problems };
 }

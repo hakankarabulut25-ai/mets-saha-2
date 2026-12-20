@@ -1,7 +1,7 @@
 // METS Saha 2 — çekirdek: biçimler, alan/mesafe hesabı, KML, doğrulama, METS dosya biçimi.
 // Bu dosya ekrana dokunmaz; bütün hesaplar burada durur.
 
-export const VERSION = "2.2.2";
+export const VERSION = "2.3.0";
 export const MAX_PHOTOS = 12;
 export const RESULTS = ["Boş-kullanılmıyor", "İşgalli", "Kısmen işgalli", "Kamu kullanımında", "Sınır ihtilafı", "Yerinde tespit edilemedi"];
 export const OCCUPIED = ["İşgalli", "Kısmen işgalli"];
@@ -310,7 +310,7 @@ export function readKml(text, fileName = "") {
       takbisno: get("takbisno", "zeminid", "zemin no", "taşınmaz no", "tasinmazno"), il: get("idari_il_ad", "il"),
       ilce: get("idari_ilce_ad", "ilçe", "ilce"), mahalle: get("idari_mahalle_ad", "mahalle", "mahallesi"),
       ada: get("tapu_bilgileri_ada_no", "ada", "ada no") || m?.[1] || "", parsel: get("tapu_bilgileri_parsel_no", "parsel", "parselno", "parsel no") || m?.[2] || "",
-      yuzolcumu: get("yuzolcumu", "yüzölçümü", "alan")
+      yuzolcumu: get("yuzolcumu", "yüzölçümü", "alan"), cinsi: get("tapucinsaciklama", "cinsi", "nitelik", "vasfi")
     });
   }
   return rows;
@@ -334,6 +334,7 @@ export function applyKml(row, p, sure, method, others) {
   if (!sure) why.push("KML'de ilçe/mahalle/ada bilgisi eksik");
   if (row.parts > 1) why.push(`${row.parts} parçalı, en büyüğü alındı`);
   if (holeCoords.length) why.push(`${holeCoords.length} iç boşluk alandan düşüldü`);
+  if (!str(p.cinsi) && str(row.cinsi)) p.cinsi = str(row.cinsi);
   const c = centroid(row.geometry), ref = others.filter(o => o !== p && geometry(o).length && placeName(o.ilce) === placeName(p.ilce)).map(o => distance(c, centroid(geometry(o)))).sort((a, b) => a - b);
   if (c[0] < 25 || c[0] > 46 || c[1] < 35 || c[1] > 43) why.push("konum Türkiye dışında");
   else if (ref.length && ref[0] > 80000) why.push("aynı ilçedeki diğer parsellere çok uzak");

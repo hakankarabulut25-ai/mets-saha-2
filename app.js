@@ -819,8 +819,13 @@ async function addExcel(name, buf) {
   const { sheet, rows } = readXlsx(buf), g = guessColumns(rows), w = Math.max(...rows.map(r => r.length)), head = rows[g.row] || [];
   const sels = FIELDS.map(([k, t]) => `<label>${t}<select data-f="${k}"><option value="-1">— yok —</option>${Array.from({ length: w }, (_, i) => `<option value="${i}" ${g.map[k] === i ? "selected" : ""}>${esc(head[i] || `${i + 1}. sütun`)}</option>`).join("")}</select></label>`).join("");
   let res; const nm = name.replace(/\.xlsx$/i, "");
-  const ok = await ask({ title: "Excel listesini ekle", html: `<label>Listenin adı<input id="xn" value="${esc(nm)}"></label><p class="dim">“${esc(sheet)}” sayfası. Sütunlar doğru mu?</p><div class="cols">${sels}</div><div id="xp"></div>`, buttons: [["", "Vazgeç"], ["1", "Ekle", "main"]], onOpen: d => {
-    const calc = () => { const m = Object.fromEntries($$("[data-f]", d).map(s => [s.dataset.f, +s.value])); res = rowsToProperties(rows, g.row, m); res.name = $("#xn", d).value.trim() || nm; $("#xp", d).innerHTML = `<p class="${res.props.length ? "good" : "bad"}"><b>${res.props.length} taşınmaz eklenecek.</b>${res.props[0] ? ` İlki: ${esc([res.props[0].mahalle, label(res.props[0]), res.props[0].yuzolcumu && `${res.props[0].yuzolcumu} m²`].filter(Boolean).join(", "))}` : " Parsel sütununu seçin."}</p>${PROBLEM(res.problems)}`; $(".main", d).disabled = !res.props.length; };
+  const up = nm.toLocaleUpperCase("tr-TR");
+  const guessIlce = ["AZİZİYE", "YAKUTİYE", "PALANDÖKEN"].find(x => up.includes(x)) || "";
+  const fmtIlce = guessIlce ? guessIlce[0] + guessIlce.slice(1).toLocaleLowerCase("tr-TR") : "";
+  const needDef = !(g.map.il >= 0 && g.map.ilce >= 0);
+  const defHtml = needDef ? `<div class="pair"><label>Varsayılan İl<input id="xil" value="${esc(guessIlce ? "Erzurum" : "")}" placeholder="Örn. Erzurum"></label><label>Varsayılan İlçe<input id="xilce" value="${esc(fmtIlce)}" placeholder="Örn. Aziziye"></label></div>` : "";
+  const ok = await ask({ title: "Excel listesini ekle", html: `<label>Listenin adı<input id="xn" value="${esc(nm)}"></label>${defHtml}<p class="dim">“${esc(sheet)}” sayfası. Sütunlar doğru mu?</p><div class="cols">${sels}</div><div id="xp"></div>`, buttons: [["", "Vazgeç"], ["1", "Ekle", "main"]], onOpen: d => {
+    const calc = () => { const m = Object.fromEntries($$("[data-f]", d).map(s => [s.dataset.f, +s.value])); const defs = { il: $("#xil", d)?.value.trim() || "", ilce: $("#xilce", d)?.value.trim() || "" }; res = rowsToProperties(rows, g.row, m, defs); res.name = $("#xn", d).value.trim() || nm; $("#xp", d).innerHTML = `<p class="${res.props.length ? "good" : "bad"}"><b>${res.props.length} taşınmaz eklenecek.</b>${res.props[0] ? ` İlki: ${esc([res.props[0].ilce, res.props[0].mahalle, label(res.props[0]), res.props[0].yuzolcumu && `${res.props[0].yuzolcumu} m²`].filter(Boolean).join(", "))}` : " Parsel sütununu seçin."}</p>${PROBLEM(res.problems)}`; $(".main", d).disabled = !res.props.length; };
     d.oninput = calc; calc();
   } });
   $("#dlg").oninput = null; if (!ok) return;

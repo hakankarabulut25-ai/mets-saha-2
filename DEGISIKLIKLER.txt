@@ -1,3 +1,23 @@
+METS Saha 2.3.0 (TAKPAS + KML uyumu)
+====================================
+1. TAKPAS pay / payda ve zeminId düzeltmesi (excel.js)
+   - Ayrı gelen "pay" ve "payda" sütunları tanınır; hazinePayi boşsa ve
+     ikisi de doluysa otomatik "pay/payda" biçiminde birleştirilir.
+   - "zeminId" ve "tasinmazNo" ayrı alanlara ayrıldı; TAKPAS'ta tasinmazNo
+     boş olsa bile zeminId korunur ve KML takbisno eşleşmesi doğrudan çalışır.
+
+2. Eksik İl / İlçe için varsayılan giriş (app.js addExcel)
+   - TAKPAS Excel'inde il/ilce sütunu yoksa pencereye düzenlenebilir
+     Varsayılan İl ve Varsayılan İlçe alanları eklenir (dosya adından
+     AZİZİYE / YAKUTİYE / PALANDÖKEN tahmin edilir).
+
+3. KML cinsi okuma (core.js)
+   - readKml() tapucinsaciklama alanını okur; applyKml() yalnızca p.cinsi
+     boşsa doldurur (mevcut TAKPAS bilgisini ezmez).
+
+4. Sürüm: core.js ve sw.js VERSION = "2.3.0".
+
+
 METS Saha 2.2.2
 ===============
 - Alt çubuğun başına "Menü" sekmesi (#/menu) eklendi; uygulama doğrudan ana
