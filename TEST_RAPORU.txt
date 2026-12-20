@@ -1,0 +1,11 @@
+METS Saha 2.0.0 — Test raporu (20.12.2026, kurgusal veri)
+
+Chrome, 390x844 dokunmatik öykünme: 72 / 72 geçti
+WebKitGTK (Safari ile aynı motor ailesi, masaüstü): 15 / 15 geçti
+Kapsam: paket/Excel/KML/KMZ ekleme, tespit, fotoğraf, imza, işgal çizimi, toplu boş, kilit, en yakın,
+rota, METS/Excel/ZIP çıktısı, yedek, v0.19.1 yedeğini aktarma, internetsiz çalışma, depo dolu,
+yazarken kapanma, iki pencere, 2000 taşınmaz, 601 fotoğraf, sürüm güncelleme.
+Alan hesabı 300 rastgele parselde bağımsız kütüphaneyle (PROJ) karşılaştırıldı: en büyük sapma %0,0033.
+
+DENENMEDİ: gerçek iPhone, gerçek kamera ve GPS, "Dosyalar'a Kaydet", gerçek uydu görüntüsü,
+gerçek TKGM/TAKPAS dosyaları, sonuç dosyasını masaüstü METS'in okuması.

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta name="theme-color" content="#12303b">
+<meta name="color-scheme" content="light only">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="METS Saha 2">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="leaflet.css">
+<link rel="stylesheet" href="app.css">
+<title>METS Saha 2</title>
+</head>
+<body>
+<div id="alarm" role="alert" hidden></div>
+<main id="app">
+  <section id="v-list" class="view" hidden></section>
+  <section id="v-map" class="view" hidden>
+    <div id="map" aria-label="Parsel haritası"></div>
+    <div id="mapTop"></div>
+    <div id="mapSide"></div>
+    <div id="mapCard"></div>
+  </section>
+  <section id="v-files" class="view" hidden></section>
+  <section id="v-rec" class="view" hidden></section>
+</main>
+<nav id="tabs" aria-label="Ana menü">
+  <a href="#/liste" data-tab="list"><svg viewBox="0 0 24 24"><path d="M4 6h3M4 12h3M4 18h3M10 6h10M10 12h10M10 18h10"/></svg>Parseller</a>
+  <a href="#/harita" data-tab="map"><svg viewBox="0 0 24 24"><path d="M4 8l6-3 5 2 5-2v11l-6 3-5-2-5 2zM10 5v12M15 7v12"/></svg>Harita</a>
+  <a href="#/dosya" data-tab="files"><svg viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M4 16v4h16v-4"/></svg>Dosyalar<i id="filesDot" hidden></i></a>
+</nav>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="dlg"></dialog>
+<input id="anyFile" type="file" multiple hidden>
+<input id="kmlFile" type="file" multiple hidden>
+<input id="camFile" type="file" accept="image/*" capture="environment" hidden>
+<input id="galFile" type="file" accept="image/*" multiple hidden>
+<noscript>Bu uygulama için JavaScript açık olmalı.</noscript>
+<script src="leaflet.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
