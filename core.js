@@ -1,7 +1,7 @@
 // METS Saha 2 — çekirdek: biçimler, alan/mesafe hesabı, KML, doğrulama, METS dosya biçimi.
 // Bu dosya ekrana dokunmaz; bütün hesaplar burada durur.
 
-export const VERSION = "2.3.1";
+export const VERSION = "2.4.0";
 export const MAX_PHOTOS = 12;
 export const RESULTS = ["Boş-kullanılmıyor", "İşgalli", "Kısmen işgalli", "Kamu kullanımında", "Sınır ihtilafı", "Yerinde tespit edilemedi"];
 export const OCCUPIED = ["İşgalli", "Kısmen işgalli"];
@@ -306,7 +306,7 @@ export function readKml(text, fileName = "") {
     const get = (...n) => { for (const x of n) { const v = data.get(key(x)); if (v) return v; } return ""; };
     const name = (pm.getElementsByTagName("name")[0]?.textContent || "").trim(), m = name.match(/(\d+)\s*[-/ ]?\s*ada\s*[-/ ]?\s*(\d+)/i);
     rows.push({
-      geometry: rings[0].pts, holeCoords: rings[0].holeCoords, parts: rings.length, holes: rings.reduce((a, r) => a + r.holes, 0), fileName, name,
+      geometry: rings[0].pts, holeCoords: rings[0].holeCoords, allRings: rings.map(r => ({ pts: r.pts, holeCoords: r.holeCoords })), parts: rings.length, holes: rings.reduce((a, r) => a + r.holes, 0), fileName, name,
       takbisno: get("takbisno", "zeminid", "zemin no", "taşınmaz no", "tasinmazno"), il: get("idari_il_ad", "il"),
       ilce: get("idari_ilce_ad", "ilçe", "ilce"), mahalle: get("idari_mahalle_ad", "mahalle", "mahallesi"),
       ada: get("tapu_bilgileri_ada_no", "ada", "ada no") || m?.[1] || "", parsel: get("tapu_bilgileri_parsel_no", "parsel", "parselno", "parsel no") || m?.[2] || "",
@@ -607,7 +607,7 @@ export function mergePackage(old, next) {
   const m = matchLists(old.properties, next.properties), kept = new Set([...m.values()].map(o => o.id)), taken = new Set(kept);
   const properties = next.properties.map(p => {
     const o = m.get(p), q = { ...p, srcId: p.srcId || p.id };
-    if (o) { q.id = o.id; if (o.kml?.mobileAddedAt && geometry(o).length && !(geometry(p).length && !kmlNeedsReview(p))) { q.geometry = o.geometry; q.kml = o.kml; const hs = parcelHoles(o); if (hs.length) q.holes = hs; else delete q.holes; } if (o.contracts?.length) q.contracts = mergeContracts(o.contracts, q.contracts || [], "add"); if (q.hazinePayi === undefined || q.hazinePayi === "") { if (o.hazinePayi != null && o.hazinePayi !== "") q.hazinePayi = o.hazinePayi; } if (!str(q.cinsi) && str(o.cinsi)) q.cinsi = o.cinsi; }
+    if (o) { q.id = o.id; if (o.kml?.mobileAddedAt && geometry(o).length && !(geometry(p).length && !kmlNeedsReview(p))) { q.geometry = o.geometry; q.kml = o.kml; const hs = parcelHoles(o); if (hs.length) q.holes = hs; else delete q.holes; if (o.extraParts?.length) q.extraParts = o.extraParts; else delete q.extraParts; } if (o.contracts?.length) q.contracts = mergeContracts(o.contracts, q.contracts || [], "add"); if (q.hazinePayi === undefined || q.hazinePayi === "") { if (o.hazinePayi != null && o.hazinePayi !== "") q.hazinePayi = o.hazinePayi; } if (!str(q.cinsi) && str(o.cinsi)) q.cinsi = o.cinsi; }
     else { while (taken.has(q.id)) q.id += "+"; taken.add(q.id); }
     return q;
   });
@@ -622,4 +622,146 @@ export function exportRecord(r, photos, p) {
   if (dating) saha.dating = dating.map(({ photoId, ...d }) => d);
   saha.photoMeta = (saha.photoMeta || []).map(({ id, ...m }) => m);
   return { propertyId: p?.srcId || r.propertyId, key: p?.key ?? r.key, status: r.status, report: r.report, saha, photos, signature: r.signature, history: r.history };
+}
+
+
+/* ---------- 2.4.0: toplu yükleme, çok parçalı KML ve hızlı indeks ---------- */
+export function detectDistrict(name = "") {
+  const s = upper(String(name)).replace(/[İI]/g, "I").replace(/[Ğ]/g, "G").replace(/[Ü]/g, "U").replace(/[Ş]/g, "S").replace(/[Ö]/g, "O").replace(/[Ç]/g, "C");
+  if (s.includes("AZIZIYE")) return "Aziziye";
+  if (s.includes("YAKUTIYE")) return "Yakutiye";
+  if (s.includes("PALANDOKEN")) return "Palandöken";
+  return "";
+}
+export const parcelParts = p => Array.isArray(p?.extraParts) ? p.extraParts : [];
+function ringBbox(pts) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of pts) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+  return [minX, minY, maxX, maxY];
+}
+function bboxOverlap(a, b) {
+  return !(a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]);
+}
+/** Aynı takbisno'lu birden çok poligonu birleştirir: üst üste binenlerde yuzolcumu'na en yakınını alır, ayrı yerlerdeyse tüm parçaları saklar. */
+export function mergeKmlRows(rows) {
+  const byTb = new Map(), out = [];
+  for (const row of rows) {
+    const tb = str(row.takbisno);
+    if (!tb) { out.push(row); continue; }
+    let arr = byTb.get(tb);
+    if (!arr) { arr = []; byTb.set(tb, arr); }
+    arr.push(row);
+  }
+  for (const [, arr] of byTb) {
+    if (arr.length === 1 && !(arr[0].allRings?.length > 1)) { out.push(arr[0]); continue; }
+    const base = arr[0];
+    const target = parseNumber(base.yuzolcumu);
+    const cands = [];
+    for (const row of arr) {
+      const rings = row.allRings?.length ? row.allRings : [{ pts: row.geometry, holeCoords: row.holeCoords || [] }];
+      for (const r of rings) {
+        if (!r.pts || r.pts.length < 3) continue;
+        cands.push({ pts: r.pts, holeCoords: r.holeCoords || [], area: polygonArea(r.pts, r.holeCoords || []), box: ringBbox(r.pts) });
+      }
+    }
+    if (!cands.length) continue;
+    // Üst üste binen kümeleri ayır; her kümeden hedef alana en yakın olanı (yoksa en büyüğü) seç
+    const clusters = [];
+    for (const c of cands) {
+      const cl = clusters.find(k => k.some(x => bboxOverlap(x.box, c.box)));
+      if (cl) cl.push(c); else clusters.push([c]);
+    }
+    const chosen = clusters.map(cl => {
+      if (cl.length === 1) return cl[0];
+      if (target > 0) return cl.reduce((b, x) => Math.abs(x.area - target) < Math.abs(b.area - target) ? x : b);
+      return cl.reduce((b, x) => x.area > b.area ? x : b);
+    }).sort((a, b) => b.area - a.area);
+    out.push({
+      ...base,
+      geometry: chosen[0].pts,
+      holeCoords: chosen[0].holeCoords,
+      extraParts: chosen.slice(1).map(x => ({ geometry: x.pts, ...(x.holeCoords.length ? { holes: x.holeCoords } : {}) })),
+      parts: chosen.length,
+      holes: chosen.reduce((a, x) => a + x.holeCoords.length, 0)
+    });
+  }
+  return out;
+}
+/** KML eşleştirme ve yakınlık denetimi için O(1) Map indeksi kurar. */
+export function createKmlIndex(props) {
+  const byNo = new Map(), bySpot = new Map(), byNoIlce = new Map(), byIlce = new Map();
+  const push = (m, k, v) => { if (!k) return; let a = m.get(k); if (!a) { a = []; m.set(k, a); } a.push(v); };
+  for (const p of props) {
+    for (const id of [p.zeminId, p.tasinmazNo]) { const k = str(id); if (k) push(byNo, k, p); }
+    const i = placeName(p.ilce), m = placeName(p.mahalle), a = str(p.ada), pr = str(p.parsel);
+    if (m && pr) {
+      push(bySpot, `${i}|${m}|${a}|${pr}`, p);
+      push(byNoIlce, `${m}|${a}|${pr}`, p);
+    }
+    if (geometry(p).length) push(byIlce, i, { p, box: ringBbox(geometry(p)), c: centroid(geometry(p)) });
+  }
+  return { byNo, bySpot, byNoIlce, byIlce };
+}
+export function matchKmlFast(row, idx) {
+  const tb = str(row.takbisno);
+  if (tb) {
+    const x = idx.byNo.get(tb);
+    if (x?.length) return { items: x, sure: true, method: "takbisno" };
+  }
+  const pr = str(row.parsel);
+  if (!pr) return { items: [], sure: false, method: "" };
+  const i = placeName(row.ilce), m = placeName(row.mahalle), a = str(row.ada);
+  if (i && m) {
+    const x = idx.bySpot.get(`${i}|${m}|${a}|${pr}`);
+    if (x?.length) return { items: x, sure: !!a, method: "ilce-mahalle-ada-parsel" };
+  }
+  if (m) {
+    const x = idx.byNoIlce.get(`${m}|${a}|${pr}`);
+    if (x?.length === 1) return { items: x, sure: false, method: "mahalle-ada-parsel" };
+  }
+  return { items: [], sure: false, method: "" };
+}
+export function applyKmlFast(row, p, sure, method, idx) {
+  const holeCoords = Array.isArray(row.holeCoords) ? row.holeCoords : [];
+  const extraParts = Array.isArray(row.extraParts) ? row.extraParts : [];
+  const totalParts = 1 + extraParts.length;
+  const totalArea = polygonArea(row.geometry, holeCoords) + extraParts.reduce((s, ep) => s + polygonArea(ep.geometry, ep.holes || []), 0);
+  const tak = parseNumber(p.yuzolcumu), diff = tak ? Math.abs(totalArea - tak) / tak * 100 : null;
+  const why = [];
+  if (diff != null && diff > 10) why.push(`tapu alanından %${diff.toFixed(0)} farklı`);
+  if (!sure) why.push("KML'de ilçe/mahalle/ada bilgisi eksik");
+  if (totalParts > 1) why.push(`${totalParts} parçalı`);
+  if (holeCoords.length) why.push(`${holeCoords.length} iç boşluk alandan düşüldü`);
+  if (!str(p.cinsi) && str(row.cinsi)) p.cinsi = str(row.cinsi);
+  const c = centroid(row.geometry);
+  if (idx?.byIlce) {
+    const peers = idx.byIlce.get(placeName(p.ilce)) || [];
+    if (peers.length > 1) {
+      const far = peers.every(x => x.p === p || distance(c, x.c) > 5000);
+      if (far) why.push("ilçedeki diğer parsellerden >5 km uzakta");
+    }
+  }
+  p.geometry = row.geometry;
+  if (holeCoords.length) p.holes = holeCoords; else delete p.holes;
+  if (extraParts.length) p.extraParts = extraParts; else delete p.extraParts;
+  p.kml = { status: why.length ? "review" : "matched", message: why.join(", "), method, fileName: row.fileName || "", parts: totalParts, mobileAddedAt: new Date().toISOString() };
+  return why;
+}
+/** Toplu yüklemede yalnızca dosyada bulunan mahalleleri günceller; diğer mahalleler ve tüm tespitler korunur. */
+export function mergeNeighborhoods(oldPkg, nextProps) {
+  const mahs = new Set(nextProps.map(p => `${placeName(p.ilce)}|${placeName(p.mahalle)}`));
+  const inScope = [], keptOther = [];
+  for (const o of (oldPkg?.properties || [])) {
+    if (mahs.has(`${placeName(o.ilce)}|${placeName(o.mahalle)}`)) inScope.push(o);
+    else keptOther.push(o);
+  }
+  const mergedScope = mergePackage({ ...(oldPkg || {}), properties: inScope }, { ...(oldPkg || {}), properties: nextProps });
+  const seenIds = new Set(keptOther.map(p => p.id));
+  const outScope = mergedScope.properties.map(p => {
+    const q = { ...p };
+    if (seenIds.has(q.id)) { let k = 2; while (seenIds.has(`${q.id}_${k}`)) k++; q.id = `${q.id}_${k}`; }
+    seenIds.add(q.id);
+    return q;
+  });
+  return { ...oldPkg, properties: [...keptOther, ...outScope], loadedAt: new Date().toISOString() };
 }

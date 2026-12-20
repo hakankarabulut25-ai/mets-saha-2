@@ -245,7 +245,7 @@ function renderMap() {
   for (const l of layers.values()) l.remove(); layers.clear(); labels.clearLayers(); routeLine?.remove(); routeLine = null;
   const P = place().filter(p => C.geometry(p).length), fit = [];
   for (const p of P) {
-    const g = C.geometry(p), hs = C.parcelHoles(p), l = L.polygon(hs.length ? [g.map(ll), ...hs.map(x => x.map(ll))] : g.map(ll), layerStyle(p)).addTo(map); fit.push(...g.map(ll));
+    const g = C.geometry(p), hs = C.parcelHoles(p), ep = C.parcelParts(p), main = hs.length ? [g.map(ll), ...hs.map(x => x.map(ll))] : g.map(ll), shape = ep.length ? [main, ...ep.map(pt => pt.holes?.length ? [pt.geometry.map(ll), ...pt.holes.map(h => h.map(ll))] : pt.geometry.map(ll))] : main, l = L.polygon(shape, layerStyle(p)).addTo(map); fit.push(...g.map(ll)); for (const pt of ep) fit.push(...pt.geometry.map(ll));
     l.on("click", e => { if (draw) return; L.DomEvent.stopPropagation(e); bulk ? pick(p) : select(p.id); });
     layers.set(p.id, l);
     labels.addLayer(L.marker(ll(C.centroid(g)), { interactive: false, keyboard: false, icon: L.divIcon({ className: "plabel", html: `<span>${esc(p.ada || "—")}/${esc(p.parsel || "—")}</span>`, iconSize: [0, 0] }) }));
@@ -775,7 +775,7 @@ async function renderFiles() {
   const all = [...recs.values()], un = all.filter(C.isUnexported).length, um = all.filter(C.isUnsent).length, other = everyRec().filter(e => e.pack !== pkg && C.isUnexported(e.r)).length, t = all.filter(C.touched).length, b = await S.kvGet("backupAt").catch(() => ""), keep = await navigator.storage?.persisted?.().catch(() => null), last = everyRec().map(e => e.r).reduce((a, r) => (r.saha?.updatedAt || "") > a ? r.saha.updatedAt : a, ""), kmlNo = pkg ? pkg.properties.filter(p => !C.geometry(p).length) : [];
   const est = await navigator.storage?.estimate?.().catch(() => null), kr = pkg ? pkg.properties.filter(C.kmlNeedsReview) : [];
   $("#v-files").innerHTML = `<header class="files-h"><h1>Dosyalar <span class="ver-badge">v${esc(C.VERSION)}</span></h1><button type="button" class="sun-btn" data-act="toggleSun" aria-pressed="${document.body.classList.contains("sun")}">Güneş modu</button></header>
-  <section class="sec"><h2>Telefona ekle</h2><p>METS saha paketi, Excel taşınmaz listesi, KML veya yedek. Türünü program anlar.</p><button class="main wide" data-act="add">Dosya ekle</button><button class="wide" data-act="addContracts">Sözleşme listesi ekle (.xlsx)</button><button class="link" data-act="template">Boş Excel şablonunu indir</button></section>
+  <section class="sec"><h2>Telefona ekle</h2><p>METS saha paketi, Excel taşınmaz listesi, KML veya yedek. Türünü program anlar.</p><button class="main wide" data-act="add">Dosya ekle</button><button class="wide" data-act="batch">Toplu yükle (ZIP / çoklu)</button><button class="wide" data-act="addContracts">Sözleşme listesi ekle (.xlsx)</button><button class="link" data-act="template">Boş Excel şablonunu indir</button></section>
   ${pkg ? `<section class="sec"><h2>Sonuçları al</h2><p class="${un ? "bad" : "good"}">${un ? `${un} tespit fotoğraflarıyla birlikte henüz dışarı alınmadı.` : t ? "Bütün tespitler aktarıldı." : "Bu listede henüz tespit yok."}${pkg.kind === "mets" && um && um !== un ? ` ${um} tespit METS dosyasına girmedi.` : ""}</p>${other ? `<p class="bad">Diğer listelerde ${other} aktarılmamış tespit var.</p>` : ""}<div class="stack">${pkg.kind === "mets" ? `<button data-act="outMets" ${t || C.kmlUpdates(pkg).length ? "" : "disabled"}><b>METS sonuç dosyası</b><span>Masaüstü METS'e yüklemek için</span></button>` : ""}<button data-act="outXlsx"><b>Excel listesi</b><span>Fotoğrafsız liste; “aktarıldı” sayılmaz</span></button><button data-act="outZip" ${t ? "" : "disabled"}><b>Excel ve fotoğraflar</b><span>ZIP içinde, parsel adlarıyla</span></button></div></section>
   <section class="sec"><h2>Yedek</h2><p class="${t && (!b || last > b) ? "bad" : ""}">${b ? `Son yedek: ${C.fmtDate(b)}${last > b ? ". Sonrasında yeni kayıt var." : ""}` : t ? "Henüz yedek alınmadı." : "Kayıt oluşunca buradan yedekleyin."}</p><button class="wide" data-act="backup">Yedek al</button></section>
   <section class="sec"><h2>Parsel sınırları (KML)</h2><p>${kmlNo.length ? `${kmlNo.length} taşınmazın sınırı yok.` : "Bütün taşınmazların sınırı var."}${kr.length ? ` ${kr.length} sınır kontrol bekliyor.` : ""}</p>${kmlNo.length || kr.length ? `<button class="link" data-act="kmlList">Listeyi gör</button>` : ""} <a class="link" href="https://parselsorgu.tkgm.gov.tr/" target="_blank" rel="noopener">TKGM Parsel Sorgu</a></section>` : ""}
@@ -883,21 +883,162 @@ async function addContractsFile(file) {
   await ask({ title: "Sözleşme sonucu", html: `<p class="good"><b>${bound} sözleşme satırı bağlandı (${byId.size} parsel).</b></p>${reportHtml}` });
   if (view === "files") renderFiles(); if (cur) renderRecord();
 }
+async function addBatch(files) {
+  let entries = [];
+  const bad = [];
+  for (const f of files) {
+    const u8 = new Uint8Array(await f.slice(0, 4).arrayBuffer()), isZip = u8[0] === 0x50 && u8[1] === 0x4B, nm = f.name.toLowerCase();
+    try {
+      if (isZip && !nm.endsWith(".kmz") && !nm.endsWith(".xlsx")) {
+        const z = await openZip(f);
+        if (z.has("yedek.json")) { await restoreZip(z); return; }
+        for (const k of z.names()) {
+          if (k.startsWith("__MACOSX/") || k.split("/").pop().startsWith(".")) continue;
+          const kl = k.toLowerCase();
+          if (kl.endsWith(".xlsx") || kl.endsWith(".xls") || kl.endsWith(".kml") || kl.endsWith(".kmz")) {
+            entries.push({ path: k, name: k.split("/").pop(), bytes: () => z.bytes(k) });
+          }
+        }
+      } else if (nm.endsWith(".xlsx") || nm.endsWith(".xls") || nm.endsWith(".kml") || nm.endsWith(".kmz")) {
+        entries.push({ path: f.name, name: f.name, bytes: async () => new Uint8Array(await f.arrayBuffer()) });
+      }
+    } catch (e) { bad.push(`${f.name}: ${e.message || "okunamadı"}`); }
+  }
+  if (!entries.length) return ask({ title: "Dosya bulunamadı", text: bad.length ? bad.join("\n") : "ZIP veya seçim içinde .xlsx/.kml dosyası yok." });
+
+  const xlFiles = entries.filter(x => /\.xlsx?$/i.test(x.name));
+  const kmlFiles = entries.filter(x => /\.km[lz]$/i.test(x.name));
+  const unknown = entries.filter(x => !C.detectDistrict(x.path));
+  let fallbackIlce = "";
+  if (unknown.length) {
+    const v = await ask({ title: "İlçe belirlenemedi", text: `${unknown.length} dosyanın adında ilçe bulunamadı (örnek: ${unknown[0].name}). Hangi ilçeye eklensin?`, buttons: [["Aziziye", "Aziziye"], ["Yakutiye", "Yakutiye"], ["Palandöken", "Palandöken"], ["", "Vazgeç"]] });
+    if (!v) return;
+    fallbackIlce = v;
+  }
+
+  let cancelled = false;
+  const dlg = $("#dlg"); if (dlg.open) dlg.close();
+  dlg.innerHTML = `<h2>Toplu yükleme hazırlanıyor…</h2><p id="bp" class="dim">0 / ${entries.length}</p><div class="btns"><button type="button" id="bCancel">İptal</button></div>`;
+  dlg.oncancel = e => { e.preventDefault(); cancelled = true; };
+  dlg.showModal();
+  $("#bCancel", dlg).onclick = () => { cancelled = true; };
+
+  const stagedByDist = new Map(); // district -> { props: [], mahs: Set }
+  const kmlRowsAll = [], kmlFilesCount = kmlFiles.length, xlMahs = new Set();
+  let doneN = 0;
+  const tick = () => { $("#bp", dlg).textContent = `${++doneN} / ${entries.length}`; };
+
+  // Önce bütün Excel'ler
+  for (const x of xlFiles) {
+    if (cancelled) break;
+    try {
+      const dist = C.detectDistrict(x.path) || fallbackIlce;
+      const bytes = await x.bytes();
+      const { rows } = readXlsx(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      const g = guessColumns(rows);
+      const res = rowsToProperties(rows, g.row, g.map, { il: "Erzurum", ilce: dist });
+      if (!stagedByDist.has(dist)) stagedByDist.set(dist, { props: [], mahs: new Set() });
+      const bucket = stagedByDist.get(dist);
+      for (const p of res.props) { bucket.props.push(p); bucket.mahs.add(C.placeName(p.mahalle)); xlMahs.add(`${C.placeName(dist)}|${C.placeName(p.mahalle)}`); }
+    } catch (e) { bad.push(`${x.name}: ${e.message || "Excel okunamadı"}`); }
+    tick();
+    if (doneN % 10 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+
+  // Sonra bütün KML'ler
+  const kmlMahs = new Set();
+  for (const x of kmlFiles) {
+    if (cancelled) break;
+    try {
+      const dist = C.detectDistrict(x.path) || fallbackIlce;
+      const bytes = await x.bytes();
+      if (x.name.toLowerCase().endsWith(".kmz")) {
+        const z = unzipSync(bytes, { filter: y => /\.kml$/i.test(y.name) });
+        for (const k in z) { const rr = C.readKml(strFromU8(z[k]), x.name); for (const r of rr) { if (!r.ilce) r.ilce = dist; kmlMahs.add(`${C.placeName(r.ilce)}|${C.placeName(r.mahalle)}`); kmlRowsAll.push(r); } }
+      } else {
+        const rr = C.readKml(new TextDecoder().decode(bytes).replace(/^\ufeff/, ""), x.name);
+        for (const r of rr) { if (!r.ilce) r.ilce = dist; kmlMahs.add(`${C.placeName(r.ilce)}|${C.placeName(r.mahalle)}`); kmlRowsAll.push(r); }
+      }
+    } catch (e) { bad.push(`${x.name}: ${e.message || "KML okunamadı"}`); }
+    tick();
+    if (doneN % 10 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+  dlg.oncancel = null; if (dlg.open) dlg.close();
+  if (cancelled) return toast("Toplu yükleme iptal edildi.");
+
+  // Paketleri bellekte hazırla (henüz yazma!)
+  const nextPacks = new Map(packs.map(p => [p.id, structuredClone(p)]));
+  const touchedDist = [];
+  for (const [dist, bucket] of stagedByDist) {
+    let old = [...nextPacks.values()].find(p => p.kind === "excel" && C.placeName(p.name) === C.placeName(dist));
+    if (!old) old = { id: `DIST-${C.placeName(dist) || uuid()}`, kind: "excel", name: dist, info: {}, createdAt: nowIso(), loadedAt: nowIso(), properties: [] };
+    const merged = C.mergeNeighborhoods(old, bucket.props);
+    nextPacks.set(merged.id, merged);
+    touchedDist.push({ dist, id: merged.id, mahCount: bucket.mahs.size, parcelCount: bucket.props.length });
+  }
+
+  // KML'leri bütün listelerle tek Map indeksi üzerinden eşleştir
+  const allProps = [...nextPacks.values()].flatMap(p => p.properties);
+  const idx = C.createKmlIndex(allProps);
+  const mergedKml = C.mergeKmlRows(kmlRowsAll);
+  const unmatched = []; let kmlMatched = 0;
+  const touchedPkgIds = new Set(touchedDist.map(x => x.id));
+  for (const row of mergedKml) {
+    const m = C.matchKmlFast(row, idx);
+    if (!m.items.length) { unmatched.push(`${row.mahalle || "—"} · ${row.ada ? `${row.ada}/` : ""}${row.parsel || "—"} · Zemin ${row.takbisno || "—"}`); continue; }
+    for (const p of m.items) {
+      C.applyKmlFast(row, p, m.sure, m.method, idx);
+      kmlMatched++;
+      const owner = [...nextPacks.values()].find(pk => pk.properties.includes(p));
+      if (owner) touchedPkgIds.add(owner.id);
+    }
+  }
+  const noKmlMah = [...xlMahs].filter(k => !kmlMahs.has(k));
+  const noXlMah = [...kmlMahs].filter(k => !xlMahs.has(k) && !allProps.some(p => `${C.placeName(p.ilce)}|${C.placeName(p.mahalle)}` === k));
+  const withGeo = [...touchedPkgIds].flatMap(id => nextPacks.get(id).properties).filter(p => C.geometry(p).length).length;
+  const totalP = [...touchedPkgIds].flatMap(id => nextPacks.get(id).properties).length;
+
+  const ul = a => `<ul>${a.slice(0, 40).map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  const ok = await ask({
+    title: "Toplu yükleme özeti",
+    html: `<p><b>${touchedDist.length} ilçe listesi · ${xlMahs.size} mahalle (Excel) · ${kmlFilesCount} KML dosyası</b></p>
+      <p>Toplam parsel: <b>${totalP}</b> · Sınırlı: <b>${withGeo}</b> · Sınırsız: <b>${totalP - withGeo}</b> · Eşleşen poligon: <b>${kmlMatched}</b></p>
+      ${noKmlMah.length ? `<p><b>KML'si olmayan mahalle (${noKmlMah.length}):</b> ${esc(noKmlMah.slice(0, 10).map(x => x.split("|")[1]).join(", "))}</p>` : ""}
+      ${noXlMah.length ? `<p><b>Excel'i olmayan KML (${noXlMah.length}):</b> ${esc(noXlMah.slice(0, 10).map(x => x.split("|")[1]).join(", "))}</p>` : ""}
+      ${unmatched.length ? `<details><summary>Listede yok (${unmatched.length})</summary>${ul(unmatched)}</details>` : ""}
+      ${bad.length ? `<details><summary>Okunamayan dosya (${bad.length})</summary>${ul(bad)}</details>` : ""}`,
+    buttons: [["", "Vazgeç"], ["1", "Kaydet", "main"]]
+  });
+  if (!ok) return;
+  for (const id of touchedPkgIds) {
+    const pk = nextPacks.get(id);
+    await S.putPackage(pk);
+    const i = packs.findIndex(x => x.id === pk.id);
+    if (i >= 0) packs[i] = pk; else packs.push(pk);
+  }
+  if (!pkg && packs.length) await usePackage(packs[0].id);
+  else if (pkg) await usePackage(pkg.id);
+  toast(`Toplu yükleme tamamlandı: ${kmlMatched} sınır işlendi.`, 5000);
+  if (view === "files") renderFiles();
+}
 async function addKml(list, only = null) {
   if (!pkg) return ask({ title: "Önce taşınmaz listesi ekleyin", text: "KML dosyaları listedeki parsellerle eşleştirilir." });
-  const ok = [], rev = [], no = [], P = pkg.properties;
+  const ok = [], rev = [], no = [], P = only ? [only] : packs.flatMap(pk => pk.properties), idx = C.createKmlIndex(P), touchedPks = new Set();
+  const rawRows = [];
   for (const [name, text] of list) {
     let rows; try { rows = C.readKml(text, name); } catch (e) { no.push(e.message); continue; }
     if (!rows.length) no.push(`${name}: içinde parsel sınırı yok`);
-    for (const row of rows) {
-      const t = row.name || name, m = C.matchKml(row, P); let hit = m.items;
-      if (only) { if (hit.length && !hit.includes(only)) { no.push(`${t}: başka bir parselin KML'i`); continue; } if (!hit.length && (row.parsel || rows.length > 1)) { no.push(`${t}: ${label(only)} ile eşleşmiyor`); continue; } hit = [only]; }
-      if (!hit.length) { no.push(`${t}: listede yok`); continue; }
-      if (hit.length > 1 && !m.sure) { no.push(`${t}: ${hit.length} parsele uyuyor, ilçe/mahalle bilgisi eksik`); continue; }
-      for (const p of hit) { if (C.geometry(p).length && p.kml?.status === "matched" && !p.kml.mobileAddedAt) { no.push(`${t}: masaüstünden gelen sınırı zaten var`); continue; } const why = C.applyKml(row, p, m.sure, m.method || "manual", P); why.length ? rev.push(`${label(p)}: ${why.join(", ")}`) : ok.push(label(p)); }
-    }
+    rawRows.push(...rows);
   }
-  if (ok.length || rev.length) { try { await S.putPackage(pkg); } catch (e) { alarm(e.message); return; } }
+  for (const row of C.mergeKmlRows(rawRows)) {
+    const t = `${row.mahalle || row.name || "—"} · ${row.ada ? `${row.ada}/` : ""}${row.parsel || "—"} · Zemin ${row.takbisno || "—"}`;
+    const m = C.matchKmlFast(row, idx); let hit = m.items;
+    if (only) { if (hit.length && !hit.includes(only)) { no.push(`${t}: başka bir parselin KML'i`); continue; } if (!hit.length && (row.parsel || rawRows.length > 1)) { no.push(`${t}: ${label(only)} ile eşleşmiyor`); continue; } hit = [only]; }
+    if (!hit.length) { no.push(`${t}: listede yok`); continue; }
+    if (hit.length > 1 && !m.sure) { no.push(`${t}: ${hit.length} parsele uyuyor, ilçe/mahalle bilgisi eksik`); continue; }
+    for (const p of hit) { if (C.geometry(p).length && p.kml?.status === "matched" && !p.kml.mobileAddedAt) { no.push(`${t}: masaüstünden gelen sınırı zaten var`); continue; } const why = C.applyKmlFast(row, p, m.sure, m.method || "manual", idx); why.length ? rev.push(`${label(p)}: ${why.join(", ")}`) : ok.push(label(p)); const owner = packs.find(pk => pk.properties.includes(p)); if (owner) touchedPks.add(owner); }
+  }
+  if (ok.length || rev.length) { try { for (const pk of touchedPks) await S.putPackage(pk); } catch (e) { alarm(e.message); return; } }
   mapFit = true; const ul = a => `<ul>${a.slice(0, 60).map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
   await ask({ title: "KML sonucu", html: `<p class="good"><b>${ok.length} parselin sınırı eklendi.</b></p>${rev.length ? `<p class="bad"><b>${rev.length} sınır eklendi, kontrol edin:</b></p>${ul(rev)}` : ""}${no.length ? `<p><b>${no.length} kayıt eklenmedi:</b></p>${ul(no)}` : ""}` });
   if (cur) renderPlace();
@@ -1064,7 +1205,7 @@ const ACT = {
     delete r.saha.idCheck; delete r.saha.idCheckPid;
     cur.prevPerson = null; cur.lastAdi = C.str(r.report.kullaniciAdi);
     touch(); renderWho(); renderOcc();
-  }, rephoto: b => rephoto(b.dataset.id), takip: b => editTakip(b.dataset.pk, b.dataset.id, b.dataset.rd), ics: outIcs, leave: leaveVillage, placeWord: outPlaceWord, addContracts: () => { if (!pkg) return ask({ title: "Önce taşınmaz listesi ekleyin", text: "Sözleşmeler listedeki parsellerle eşleştirilir." }); $("#contractFile").click(); }, word: b => outWord(b.dataset.id), wordRec: () => outWordRecord(), openRec: async b => { if (b.dataset.pk !== pkg?.id) await usePackage(b.dataset.pk); $("#dlg").open && $("#dlg").close(); go(`#/t/${encodeURIComponent(b.dataset.id)}`); },
+  }, rephoto: b => rephoto(b.dataset.id), takip: b => editTakip(b.dataset.pk, b.dataset.id, b.dataset.rd), ics: outIcs, leave: leaveVillage, placeWord: outPlaceWord, batch: () => $("#batchFile").click(), addContracts: () => { if (!pkg) return ask({ title: "Önce taşınmaz listesi ekleyin", text: "Sözleşmeler listedeki parsellerle eşleştirilir." }); $("#contractFile").click(); }, word: b => outWord(b.dataset.id), wordRec: () => outWordRecord(), openRec: async b => { if (b.dataset.pk !== pkg?.id) await usePackage(b.dataset.pk); $("#dlg").open && $("#dlg").close(); go(`#/t/${encodeURIComponent(b.dataset.id)}`); },
   onMap: () => { sel = cur.p.id; bulk = false; const g = C.geometry(cur.p); mapFit = false; if (!place().includes(cur.p)) { ui.ilce = cur.p.ilce || ""; ui.mah = cur.p.mahalle || ""; } fitTo = [g, [60, 120], 19]; go("#/harita"); },
   async kmlOk() { if (!await confirmBox("Parsel sınırı doğru mu?", `${cur.p.kml.message || ""}\n\nHaritada kontrol ettiyseniz onaylayın.`, "Sınır doğru")) return; cur.p.kml = { ...cur.p.kml, status: "matched", message: "Sahada elle onaylandı", confirmedAt: nowIso(), mobileAddedAt: cur.p.kml.mobileAddedAt || nowIso() }; await S.putPackage(pkg); renderPlace(); },
   async draw() { await flush(); startDraw(cur.p); }, oneKml: () => $("#kmlFile").click(),
@@ -1170,6 +1311,7 @@ document.addEventListener("change", async e => {
   }
   c.prevPerson = null;
 });
+onFiles("#batchFile", addBatch);
 onFiles("#contractFile", a => addContractsFile(a[0]));
 onFiles("#kmlFile", async a => { const p = cur?.p; if (p) await addKml(await Promise.all(a.map(async f => [f.name, await f.text()])), p); });
 addEventListener("hashchange", () => route().catch(console.error));

@@ -1,6 +1,6 @@
-METS Saha 2.3.1 — Test Raporu
+METS Saha 2.4.0 — Test Raporu
 =============================
-Ortam: Node.js v18.20.4 (tarayıcısız komut satırı)
+Ortam: Node.js v18.20.4 (tarayıcısız komut satırı, yalnızca kurgusal veri)
 
 ÇALIŞTIRILAN TEST ÇIKTISI
 -------------------------
@@ -14,22 +14,22 @@ OK syntax: zip.js
 OK syntax: app.js
 OK syntax: sw.js
 
-=== test_231.mjs ===
-PASS: VERSION === 2.3.1 in core.js and sw.js
-PASS: a) Aynı zeminId, tasinmazNo 5001 ve 5002, pay 1/4 ve 1/4 -> 2 kayıt
-PASS: a-ek) tasinmazNo yok, zeminId aynı, pay/payda farklı -> ayrı hisse + uyarı; tam tekrar -> atlanır
-PASS: b) İlçesiz, numarasız eski liste + ilçeli, zeminId'li yeni liste -> 2/2 eşleşme, kimlik korunur
-PASS: c) Tek Pay sütunu '1/2' ve 'Tam' korunur; 1.200/2.400 ve 1,00/2,00 temizlenir; boş payda uyarılır
-PASS: d) KML'den gelen cinsi, liste yenilenince korunur
-PASS: e) Aynı mahalle/ada/parsel iki ilçede varsa otomatik eşleşme yok
+=== test_240.mjs ===
+PASS: VERSION === 2.4.0 in core.js and sw.js
+   -> 30.000 parsel, 15.000 poligon eşleşme: 15000, süre: 0.598 sn
+PASS: a) 3 ilçe, 150 mahalle, 30.000 parsel, 15.000 poligon (< 60 sn)
+PASS: b) Aynı ZIP/liste iki kez yüklenince parsel sayısı artmıyor, tespit ve ID korunuyor
+PASS: c) Tek mahallelik yükleme diğer mahalleleri silmiyor
+PASS: d) 7 parçalı parsel (ayrı konumlarda): 7 parça da saklanıyor ve asıl sınır en büyük parça
+PASS: d-ek) Üst üste binen 2 poligon (aynı takbisno): yuzolcumu'na en yakın olan seçiliyor
+PASS: e) İlçesiz eski liste yenileniyor: kayıt kimliği ve tespit aynı parselde kalıyor
 
-ALL 7 2.3.1 TESTS PASSED!
+ALL 7 2.4.0 TESTS PASSED!
 
 DENENMEDİ (TARAYICI / GERÇEK CİHAZ GEREKTİRİR)
 ----------------------------------------------
-- Gerçek tarayıcıda / iPhone Safari'de checkUpd() sırasında reg.installing
-  durumunun canlı gözlemlenmesi.
-- Gerçek tarayıcıda idCheck "Aynı kişi" tıklanınca kişi kartı bağının DOM ve
-  IndexedDB'de yeniden açılış sonrası doğrulanması.
-- Gerçek .xlsx dosyalarının tarayıcıdan yüklenip harita/KML ile görsel testi.
-- Service Worker 2.3.1 güncelleme ve GitHub Pages (.nojekyll) yayın testi.
+- Gerçek tarayıcıda / iPhone Safari'de alt klasörlü ZIP ile "Toplu yükle"
+  penceresi, ilerleme göstergesi, İptal düğmesi ve IndexedDB yazımı.
+- Leaflet haritasında 7 parçalı (extraParts) parselin canlı çizimi ve seçimi.
+- Gerçek tarayıcıda checkUpd() (reg.installing) ve idCheck "Aynı kişi" DOM testi.
+- Service Worker 2.4.0 güncellemesi ve GitHub Pages (.nojekyll) yayın testi.

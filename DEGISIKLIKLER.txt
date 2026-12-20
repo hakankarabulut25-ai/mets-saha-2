@@ -1,3 +1,37 @@
+METS Saha 2.4.0 (Toplu yükleme, hızlı KML indeksi, çok parçalı poligon)
+=======================================================================
+1. Toplu yükle (app.js addBatch, index.html #batchFile)
+   - Dosyalar ekranına "Toplu yükle (ZIP / çoklu)" eklendi. Alt klasörlü ZIP
+     veya çoklu xlsx+kml/kmz desteklenir; yedek.json içeren program yedeği
+     ZIP'i doğrudan restoreZip() ile ayrıştırılır.
+   - İlçe dosya/klasör adından bulunur (Aziziye, Yakutiye, Palandöken);
+     bulunamazsa bir kez sorulur. Her ilçe tek paket olarak tutulur.
+   - Önce tüm Excel'ler, sonra tüm KML'ler işlenir. Yazmadan önce tek özet
+     gösterilip onay alınır. Bozuk dosya diğerlerini durdurmaz. İlerleme ve
+     İptal düğmesi eklendi.
+   - Tekrar yüklenince yalnızca dosyada bulunan mahalleler mergeNeighborhoods()
+     ile güncellenir; dosyada olmayan mahalleler ve tüm tespitler korunur.
+
+2. Hızlı KML eşleştirme (core.js createKmlIndex, matchKmlFast, applyKmlFast)
+   - zeminId/tasinmazNo, ilce+mahalle+ada+parsel ve mahalle+ada+parsel için
+     Map indeksleri kuruldu; uzaklık denetimi ilçe bazlı yapılır.
+   - addKml() artık tüm açık listelerde (packs) eşleştirme yapar ve "listede
+     yok" satırlarında mahalle, parsel ve zemin no gösterir.
+
+3. Aynı takbisno ile birden çok poligon (core.js mergeKmlRows, app.js harita)
+   - Üst üste binenlerde hedef yuzolcumu'na en yakın olan poligon seçilir.
+   - Ayrı konumlarda olanlar (ör. 7 parçalı parsel) extraParts içinde tüm
+     parçalarıyla saklanır, asıl sınır en büyük parça olur ve haritada hepsi
+     birlikte çizilir.
+
+4. 2.3.1'den korunan düzeltmeler
+   - Hisse satırı kaybı, tek "Pay" sütunu ve sayı temizliği, ilçesiz eski
+     liste eşleştirmesi, KML cinsi korunması, checkUpd (reg.installing) ve
+     idCheckSame (personId geri bağlama).
+
+5. Sürüm: core.js ve sw.js VERSION = "2.4.0".
+
+
 METS Saha 2.3.1 (2.3.0 denetim düzeltmeleri)
 ============================================
 1. Hisse satırı kaybı (excel.js rowsToProperties)
